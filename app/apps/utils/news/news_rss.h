@@ -28,9 +28,11 @@
 #include <vector>
 #include <cstring>
 #include <cstdlib>
+#include <cctype>
 #include <mutex>
 #include <ctime>
 #include <cstdint>
+#include <mooncake_log.h>
 #include "../psram_json.h"
 
 namespace news_rss {
@@ -539,6 +541,237 @@ inline std::string now_bj()
     return b;
 }
 
+// ── gzip 解码 (RFC 1952 容器) + DEFLATE 解压 (RFC 1951, puff 算法) ──────────
+// aihot.news 等 RSS 源强制 Accept-Encoding: gzip (不带 406 Compression
+// required 拒绝 — 2026-12-01 AI 新闻「该源暂不可用」实锤; Zero python 客户端
+// 默认带 gzip 头所以两端行为不同)。esp_http_client 不自动解压, IDF 无 zlib
+// 组件, P4 的 ROM tinfl (eco5) 本工程未链接 (REV_MIN_1) → 自带纯软件 puff
+// 解码 (零依赖, 设备/桌面/web 三平台通用)。仅本抓取层使用。
+namespace gz {
+
+struct BitRd {
+    const unsigned char* p = nullptr;
+    size_t n = 0, pos = 0;
+    uint32_t bitbuf = 0;
+    int bitcnt = 0;
+    int bits(int need)                       // 一次读 need (≤7) 位; <0=数据不足
+    {
+        while (bitcnt < need) {
+            if (pos >= n) return -1;
+            bitbuf |= (uint32_t)p[pos++] << bitcnt;
+            bitcnt += 8;
+        }
+        int v = (int)(bitbuf & ((1u << need) - 1));
+        bitbuf >>= need;
+        bitcnt -= need;
+        return v;
+    }
+};
+
+struct Huff {
+    uint16_t count[16] = {0};
+    uint16_t symbol[288];
+    int decode(BitRd& br) const              // 返回符号; <0=无效码
+    {
+        int code = 0, first = 0, index = 0;
+        for (int len = 1; len <= 15; len++) {
+            int b = br.bits(1);
+            if (b < 0) return -1;
+            code |= b;
+            int cnt = count[len];
+            if (code - first < cnt) return symbol[index + (code - first)];
+            index += cnt;
+            first += cnt;
+            first <<= 1;
+            code <<= 1;
+        }
+        return -1;
+    }
+};
+
+// 码长表 → 规范哈夫曼表; 返回 <0=超订阅 (无效), >0=不完整码
+// (距离表常为不完整码 — 按 zlib 语义放行, 遇到未赋值码在 decode 时自然报错)
+inline int build_huff(Huff& h, const unsigned char* lengths, int n)
+{
+    memset(h.count, 0, sizeof(h.count));
+    for (int i = 0; i < n; i++) h.count[lengths[i]]++;
+    if (h.count[0] == n) return n;           // 全空码表
+    int left = 1;
+    for (int len = 1; len <= 15; len++) {
+        left <<= 1;
+        left -= h.count[len];
+        if (left < 0) return left;
+    }
+    uint16_t offs[16];
+    offs[1] = 0;
+    for (int len = 1; len < 15; len++) offs[len + 1] = offs[len] + h.count[len];
+    for (int i = 0; i < n; i++)
+        if (lengths[i]) h.symbol[offs[lengths[i]]++] = (uint16_t)i;
+    return left;
+}
+
+inline const uint16_t kLenBase[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17,
+    19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+inline const uint16_t kLenExt[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2,
+    2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+inline const uint16_t kDistBase[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49,
+    65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+    8193, 12289, 16385, 24577};
+inline const uint16_t kDistExt[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5,
+    6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+
+// 一个哈夫曼块; out 追加。返回 0=OK, 负=错
+inline int codes(BitRd& br, const Huff& lenc, const Huff& distc, std::string& out)
+{
+    for (;;) {
+        int sym = lenc.decode(br);
+        if (sym < 0) return -10;
+        if (sym < 256) {
+            out.push_back((char)sym);
+        } else if (sym == 256) {
+            return 0;                        // 块结束
+        } else {
+            sym -= 257;
+            if (sym >= 29) return -11;
+            int len = kLenBase[sym], e = kLenExt[sym];
+            if (e) { int x = br.bits(e); if (x < 0) return -12; len += x; }
+            int dsym = distc.decode(br);
+            if (dsym < 0 || dsym >= 30) return -13;
+            int dist = kDistBase[dsym];
+            e = kDistExt[dsym];
+            if (e) { int x = br.bits(e); if (x < 0) return -14; dist += x; }
+            if ((size_t)dist > out.size()) return -15;
+            size_t start = out.size() - dist;
+            for (int i = 0; i < len; i++)    // 重叠匹配必须逐字节拷
+                out.push_back(out[start + i]);
+        }
+    }
+}
+
+inline int stored_block(BitRd& br, std::string& out)
+{
+    br.bitbuf = 0;
+    br.bitcnt = 0;                           // 丢弃半字节, 对齐字节边界
+    if (br.pos + 4 > br.n) return -20;
+    unsigned len = br.p[br.pos] | ((unsigned)br.p[br.pos + 1] << 8);
+    br.pos += 4;                             // LEN + NLEN (NLEN 不校验, 宽容)
+    if (br.pos + len > br.n) return -21;
+    out.append((const char*)br.p + br.pos, len);
+    br.pos += len;
+    return 0;
+}
+
+inline int fixed_block(BitRd& br, std::string& out)
+{
+    unsigned char lengths[288];
+    int i = 0;
+    for (; i < 144; i++) lengths[i] = 8;
+    for (; i < 256; i++) lengths[i] = 9;
+    for (; i < 280; i++) lengths[i] = 7;
+    for (; i < 288; i++) lengths[i] = 8;
+    Huff lenc;
+    build_huff(lenc, lengths, 288);          // 定长码表规范可信, 返回值不看
+    unsigned char dlengths[30];
+    for (i = 0; i < 30; i++) dlengths[i] = 5;
+    Huff distc;
+    build_huff(distc, dlengths, 30);         // 30/32 不完整码属合法
+    return codes(br, lenc, distc, out);
+}
+
+inline int dynamic_block(BitRd& br, std::string& out)
+{
+    static const unsigned char ord[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11,
+                                          4, 12, 3, 13, 2, 14, 1, 15};
+    int nlen = br.bits(5), ndist = br.bits(5), ncode = br.bits(4);
+    if (nlen < 0 || ndist < 0 || ncode < 0) return -30;
+    nlen += 257;
+    ndist += 1;
+    ncode += 4;
+    if (nlen > 286 || ndist > 30) return -31;
+    unsigned char clens[19] = {0};
+    for (int i = 0; i < ncode; i++) {
+        int v = br.bits(3);
+        if (v < 0) return -32;
+        clens[ord[i]] = (unsigned char)v;
+    }
+    Huff lenc;
+    if (build_huff(lenc, clens, 19) < 0) return -33;
+    unsigned char lens2[288 + 30] = {0};
+    int i = 0;
+    while (i < nlen + ndist) {
+        int sym = lenc.decode(br);
+        if (sym < 0) return -34;
+        if (sym < 16) {
+            lens2[i++] = (unsigned char)sym;
+            continue;
+        }
+        int len = 0, rep = 0;
+        if (sym == 16) {                     // 复制前一码长 3-6 次
+            if (i == 0) return -35;
+            len = lens2[i - 1];
+            int x = br.bits(2);
+            if (x < 0) return -36;
+            rep = 3 + x;
+        } else if (sym == 17) {              // 3-10 个零
+            int x = br.bits(3);
+            if (x < 0) return -37;
+            rep = 3 + x;
+        } else {                             // 11-138 个零
+            int x = br.bits(7);
+            if (x < 0) return -38;
+            rep = 11 + x;
+        }
+        if (i + rep > nlen + ndist) return -39;
+        while (rep--) lens2[i++] = (unsigned char)len;
+    }
+    Huff distc;
+    if (build_huff(distc, lens2 + nlen, ndist) < 0) return -40;
+    if (build_huff(lenc, lens2, nlen) < 0) return -41;
+    return codes(br, lenc, distc, out);
+}
+
+// 原始 DEFLATE 流 → out (追加)
+inline bool inflate_raw(const unsigned char* d, size_t n, std::string& out)
+{
+    BitRd br;
+    br.p = d;
+    br.n = n;
+    int last;
+    do {
+        last = br.bits(1);
+        if (last < 0) return false;
+        int type = br.bits(2);
+        if (type < 0) return false;
+        int err = 0;
+        if (type == 0)      err = stored_block(br, out);
+        else if (type == 1) err = fixed_block(br, out);
+        else if (type == 2) err = dynamic_block(br, out);
+        else return false;                   // type 3 保留
+        if (err) return false;
+    } while (!last);
+    return true;
+}
+
+// gzip 容器 (RFC 1952) → 解压文本
+inline bool gunzip(const unsigned char* d, size_t n, std::string& out)
+{
+    if (n < 18 || d[0] != 0x1f || d[1] != 0x8b || d[2] != 8) return false;
+    unsigned char flg = d[3];
+    size_t o = 10;
+    if (flg & 4) {                           // FEXTRA
+        if (o + 2 > n) return false;
+        unsigned xlen = d[o] | ((unsigned)d[o + 1] << 8);
+        o += 2 + (size_t)xlen;
+    }
+    if (flg & 8) { while (o < n && d[o]) o++; o++; }     // FNAME
+    if (flg & 16) { while (o < n && d[o]) o++; o++; }    // FCOMMENT
+    if (flg & 2) o += 2;                                 // FHCRC
+    if (o >= n) return false;
+    return inflate_raw(d + o, n - o, out);
+}
+
+}  // namespace gz
+
 // 单源结果片段: '"<id>":{"ok":..,"name":"..","items":[..]}' (PsramString 常驻)
 inline std::string fetch_one_fragment(const FeedCfg& f)
 {
@@ -548,12 +781,37 @@ inline std::string fetch_one_fragment(const FeedCfg& f)
     fr += f.id;
     fr += "\":{\"ok\":";
     auto resp = GetHAL()->httpGet(
-        f.url, {{"User-Agent", UA}, {"Accept", "application/rss+xml, application/xml, text/xml, */*"}});
+        f.url, {{"User-Agent", UA},
+                {"Accept", "application/rss+xml, application/xml, text/xml, */*"},
+                {"Accept-Encoding", "gzip"}});
     if (!resp.ok) {
         fr += "false,\"name\":\"";
         json_escape(fr, f.name);
         fr += "\"}";
         return fr;
+    }
+    // gzip 透明解压: 按响应头或 gzip magic 判定 (服务器也可无视压缩请求返回
+    // identity); 解压失败保持原体 → parse_feed 失败 → ok:false 下轮重试
+    if (resp.body.size() > 2) {
+        bool is_gz = false;
+        for (auto& [k, v] : resp.resp_headers) {
+            if (v.find("gzip") == std::string::npos) continue;
+            std::string kl;
+            for (char c : k) kl.push_back((char)tolower((unsigned char)c));
+            if (kl == "content-encoding") { is_gz = true; break; }
+        }
+        if (!is_gz && (unsigned char)resp.body[0] == 0x1f &&
+            (unsigned char)resp.body[1] == 0x8b)
+            is_gz = true;
+        if (is_gz) {
+            std::string raw;
+            if (gz::gunzip((const unsigned char*)resp.body.data(),
+                           resp.body.size(), raw) && !raw.empty()) {
+                resp.body = std::move(raw);
+            } else {
+                mclog::tagWarn("newsrss", "gunzip failed: {}", f.id);
+            }
+        }
     }
     auto items = parse_feed(resp.body);
     if (items.empty()) {
