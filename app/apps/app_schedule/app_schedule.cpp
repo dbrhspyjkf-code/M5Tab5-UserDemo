@@ -32,6 +32,7 @@
 
 #ifndef PLATFORM_BUILD_DESKTOP
 #include <cbin_font.h>
+#include <esp_random.h>
 #include "../utils/assets/assets_partition.h"
 #endif
 
@@ -121,9 +122,18 @@ enum SchedToast : int {
 // ── 小工具 ────────────────────────────────────────────────────────────────
 static std::string sched_gen_id()
 {
+    // ⚠️ 必须用硬件随机: 裸 rand() 未播种, ESP32 每次开机同一序列 — 生成 id
+    // 会撞上同序列历史 id 的 tombstone (noteserver 自建 id 一次性 → 409 出队
+    // 丢弃, 2026-12-01 新建日程全部失败的真凶)。
     static const char* AL = "0123456789abcdef";
     std::string out;
-    for (int i = 0; i < 12; i++) out += AL[rand() % 16];
+    for (int i = 0; i < 12; i++) {
+#ifndef PLATFORM_BUILD_DESKTOP
+        out += AL[esp_random() % 16];
+#else
+        out += AL[rand() % 16];
+#endif
+    }
     return out;
 }
 

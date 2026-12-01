@@ -285,6 +285,8 @@ inline void on_install_apps()
     settings->setGamesAppId(gm_id);
     settings->setYtAppId(yt_id);
     settings->setScheduleAppId(sc_id);
+    // 主页「提醒 / 日程」卡点击直达日程 app (2026-12-01; 卡数据源也是同一份)
+    home->setOpenScheduleHandler([sc_id]() { mooncake::GetMooncake().openApp(sc_id); });
 #endif
     // 主页健康卡长按 → 打开健康 app (工具页同款入口)
     home->setOpenHealthHandler([hl_id]() {

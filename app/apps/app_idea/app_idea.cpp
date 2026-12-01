@@ -38,6 +38,7 @@
 #ifndef PLATFORM_BUILD_DESKTOP
 #include <xiaozhi_ctl.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
 #include <esp_http_client.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -129,9 +130,18 @@ static long long epoch_ms()
 static std::string gen_id()
 {
     // V3 云端: 12 hex (noteserver ID_RE ^[0-9a-f]{6,32}$ 同形, 幂等上传键)
+    // ⚠️ 设备端必须用硬件随机: 裸 rand() 未播种, 每次开机同一序列, 生成的 id
+    // 会撞上同序列历史 id 的 tombstone (noteserver delete-wins → 保存被 409
+    // 丢弃; 2026-12-01 日程 app 同款 bug 实锤后一并修)。
     static const char* AL = "0123456789abcdef";
     std::string out;
-    for (int i = 0; i < 12; i++) out += AL[rand() % 16];
+    for (int i = 0; i < 12; i++) {
+#ifndef PLATFORM_BUILD_DESKTOP
+        out += AL[esp_random() % 16];   // 设备: 硬件随机 (web/桌面无 esp_random)
+#else
+        out += AL[rand() % 16];
+#endif
+    }
     return out;
 }
 

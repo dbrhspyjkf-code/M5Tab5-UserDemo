@@ -496,6 +496,12 @@ void AppHome::onOpen()
         lv_obj_set_width(_dash_ag2, 844 - 200);
         lv_label_set_long_mode(_dash_ag2, LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_align(_dash_ag2, LV_TEXT_ALIGN_CENTER, 0);
+        // 点卡直达日程 app (installer 注入; web 未注入则无操作, 2026-12-01)
+        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c, [](lv_event_t* e) {
+            auto* self = static_cast<AppHome*>(lv_event_get_user_data(e));
+            if (self->_open_sched_cb) self->_open_sched_cb();
+        }, LV_EVENT_CLICKED, this);
     }
     {   // 04 AI 新闻轮播宽卡 (hermes /news/ai; 每日一句已移 hero 主卡, 2026-10-30)
         // 短按/每 10s 自动推进下一条; 长按 500ms 开当前条目详情弹窗 (car-dash
@@ -1210,10 +1216,80 @@ void AppHome::_fetch_dashboard()
             if (th.contains("fan_rpm") && th["fan_rpm"].is_number())
                 od.fan_rpm = th["fan_rpm"].get<int>();
         }
-        if (auto j = pick(GetHAL()->httpGet(base + "/agenda").body); !j.is_null()) {
-            if (j.contains("next") && j["next"].is_object())  ag1 = j["next"].value("text", std::string());
-            if (j.contains("second") && j["second"].is_object())
-                ag2 = j["second"].value("text", std::string());
+        // 日程卡数据源 (2026-12-01): ZERO 想法云 noteserver /v1/sched —
+        // 与日程 app 同账号同数据 (原 hermes /agenda 的 Mac 桥提醒链路无
+        // 数据源, 弃用)。取今天 0 点起的最近两条 (提醒+行程按开始时间升序),
+        // 未登录/失败保持占位。
+        {
+            auto tok = NotesAccountPanel::token();
+            if (!tok.empty()) {
+                std::vector<std::pair<std::string, std::string>> shdr
+                    = {{"Authorization", "Bearer " + tok}};
+                auto resp = GetHAL()->httpGet(
+                    std::string(NotesAccountPanel::BASE) + "/v1/sched", shdr);
+                auto sj = PsramJson::parse(resp.body, nullptr, false);
+                if (!sj.is_discarded() && sj.is_object()) {
+                    struct AgItem {
+                        std::string text, kind, loc;
+                        long long due = 0;
+                    };
+                    std::vector<AgItem> items;
+                    auto scan = [&](const char* key) {
+                        auto arr = sj.find(key);
+                        if (arr == sj.end() || !arr->is_array()) return;
+                        for (auto& n : *arr) {
+                            if (!n.is_object()) continue;
+                            AgItem it;
+                            it.text = NotesAccountPanel::jstr(n, "text");
+                            it.kind = NotesAccountPanel::jstr(n, "kind", "remind");
+                            it.loc  = NotesAccountPanel::jstr(n, "loc");
+                            it.due  = (long long)NotesAccountPanel::jnum(n, "due");
+                            if (!it.text.empty()) items.push_back(std::move(it));
+                        }
+                    };
+                    scan("reminds");
+                    scan("trips");
+                    std::sort(items.begin(), items.end(),
+                              [](const AgItem& a, const AgItem& b) {
+                                  return a.due < b.due;
+                              });
+                    time_t nowt = time(nullptr);
+                    struct tm ltn;
+                    localtime_r(&nowt, &ltn);
+                    long long day0 = (long long)nowt
+                                   - (ltn.tm_hour * 3600 + ltn.tm_min * 60
+                                      + ltn.tm_sec);
+                    auto fmt = [&day0](const AgItem& it) {
+                        time_t tt = (time_t)it.due;
+                        struct tm tv;
+                        localtime_r(&tt, &tv);
+                        long long dd = (it.due - day0) / 86400;
+                        static const char* const wd[] = {"日", "一", "二", "三",
+                                                         "四", "五", "六"};
+                        char day[16], hhmm[8];
+                        if (dd == 0)       snprintf(day, sizeof day, "今天");
+                        else if (dd == 1)  snprintf(day, sizeof day, "明天");
+                        else if (dd >= 2 && dd < 7)
+                            snprintf(day, sizeof day, "周%s", wd[tv.tm_wday]);
+                        else
+                            snprintf(day, sizeof day, "%02d-%02d",
+                                     tv.tm_mon + 1, tv.tm_mday);
+                        snprintf(hhmm, sizeof hhmm, "%02d:%02d",
+                                 tv.tm_hour, tv.tm_min);
+                        std::string s = std::string(day) + " " + hhmm + " · " + it.text;
+                        if (it.kind == "trip" && !it.loc.empty())
+                            s += " · " + it.loc;
+                        return s;
+                    };
+                    int taken = 0;
+                    for (auto& it : items) {
+                        if (it.due && it.due < day0) continue;   // 过去的跳过
+                        if (taken == 0) ag1 = fmt(it);
+                        else if (taken == 1) { ag2 = fmt(it); break; }
+                        taken++;
+                    }
+                }
+            }
         }
         // 健康卡 6 指标 (hermes /api/health; 缺类型显示 "-", 拉取失败保持旧值)
         std::string h_txt[kHealthCells];

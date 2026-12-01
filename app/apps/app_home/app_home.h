@@ -36,6 +36,8 @@ public:
     // 收音机后台播放状态 (app_installer 注入): 返回播放中的台名, 未播返回
     // 空串。主页状态栏据此显示/隐藏音符图标 (点按回收音机页)。
     void setOpenHealthHandler(std::function<void()> cb) { _open_health_cb = std::move(cb); }
+    // 提醒/日程卡点击直达日程 app (installer 注入; 2026-12-01, web 未注入=无操作)
+    void setOpenScheduleHandler(std::function<void()> cb) { _open_sched_cb = std::move(cb); }
     // 油管后台播放 ♪ 图标 (2026-11-06): getter 返回 "YT·标题" 或 "" (同收音机) +
     // 点击直达油管播放页的回调 (installer 注入)
     void setOpenYtHandler(std::function<void()> cb) { _open_yt_cb = std::move(cb); }
@@ -121,6 +123,7 @@ private:
     lv_obj_t*  _dash_h_val[kHealthCells] = {};
     lv_obj_t*  _dash_h_time = nullptr;   // 卡右下角数据时间 (updated_at HH:MM)
     std::function<void()> _open_health_cb;    // 健康卡长按 → 打开健康 app (installer 注入)
+    std::function<void()> _open_sched_cb;     // 提醒/日程卡点击 → 打开日程 app (installer 注入)
     uint32_t   _last_dash_ms = 0;
     std::string _dash_glm_txt, _dash_glm2_txt, _dash_ds_txt, _dash_ag1_txt, _dash_ag2_txt;
     std::string _dash_h_txt[kHealthCells];   // 已格式化含单位; 缺数据 "-"
