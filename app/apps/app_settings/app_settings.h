@@ -72,6 +72,10 @@ public:
     void setYtAppId(int id) { _yt_id = id; }
     void openYt();       // 工具页 tile → 打开油管 app
 
+    // AppSchedule (日程: noteserver /v1/sched, ZERO oneapp 同款) 的 mooncake app id.
+    void setScheduleAppId(int id) { _schedule_id = id; }
+    void openSchedule();  // 工具页 tile → 打开日程 app
+
     // ── 主页信封角标 ──
     // 2026-11-23 起取消后台定时拉取 (原主页 120s fetchEmail 轮询已整体删除):
     // 只在打开邮件页时由 mailcFetchAccts worker 按需 sweep 并写入此值, 主页
@@ -107,6 +111,7 @@ private:
     int _timer_id     = -1;
     int _games_id     = -1;
     int _yt_id        = -1;
+    int _schedule_id  = -1;
 
     lv_indev_t* _gesture_indev = nullptr;
     lv_obj_t*   _scr        = nullptr;
@@ -319,4 +324,5 @@ private:
     static void _toolTimer_cb(lv_event_t* e);   // tools tile → open 计时器 (2026-11-05 自主页迁入)
     static void _toolGames_cb(lv_event_t* e);   // tools tile → open 游戏合集 (2026-11-06)
     static void _toolYt_cb(lv_event_t* e);      // tools tile → open 油管 (2026-11-06)
+    static void _toolSchedule_cb(lv_event_t* e); // tools tile → open 日程 (2026-12-01)
 };

@@ -864,6 +864,20 @@ void AppSettings::_buildToolsPage()
                 };
                 tool_accent_line(tile, C_ACCENT, start + 40, top + 40, tri, 4, 5);   // ▷
                 lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
+            } else if (kind == 17) {
+                // 日程 — 清单板: 顶部夹子 + 圆角板身 + 三行 勾选点+条目线
+                // (2026-12-01 日程 tile: ZERO oneapp 日程卡同款数据)
+                const int IW = 96;
+                const int start = (TW - IW - ICON_GAP - name_w) / 2;
+                const int top = TH / 2 - IW / 2;
+                const int fx = start + 6, fy = top + 16;
+                tool_accent_rect(tile, C_ACCENT, fx + 30, top + 2, 24, 20, 6);   // 夹子
+                tool_accent_frame(tile, C_ACCENT, fx, fy, 84, 76, 12, 6);        // 板身
+                for (int r = 0; r < 3; r++) {                                    // 勾选点 + 条目线
+                    tool_accent_rect(tile, C_ACCENT, fx + 12, fy + 16 + r * 20, 10, 10, 5);
+                    tool_accent_rect(tile, C_ACCENT, fx + 30, fy + 19 + r * 20, 40, 5, 3);
+                }
+                lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
             } else {
                 // 3x3 实心圆点网格, 象征 8x8 LED 矩阵缩略图.
                 // 不用 LV_SYMBOL_BULLET (依赖字体覆盖, 16px montserrat 渲染可能出方框),
@@ -966,6 +980,10 @@ void AppSettings::_buildToolsPage()
     // 第 4 行第 3 列: 油管 (car-dash 油管面板移植, Pi 中继音频版, 2026-11-06)
     //   图标走 kind=16 播放键分支
     make_tile(2, 3, nullptr, 130, "油 管", _toolYt_cb, 256, 12, -1, 16);
+
+    // 第 4 行第 4 列: 日程 (ZERO oneapp 日程卡移植, noteserver /v1/sched,
+    //   与想法云同账号; 2026-12-01) 图标走 kind=17 清单板分支
+    make_tile(3, 3, nullptr, 130, "日 程", _toolSchedule_cb, 256, 12, -1, 17);
 #endif  // !PLATFORM_BUILD_WEB
 }
 
@@ -1089,6 +1107,19 @@ void AppSettings::openYt()
 void AppSettings::_toolYt_cb(lv_event_t* e)
 {
     static_cast<AppSettings*>(lv_event_get_user_data(e))->openYt();
+}
+
+void AppSettings::openSchedule()
+{
+    if (_schedule_id > 0) {
+        _tools_page = nullptr;   // 子 app 打开后本页随 _scr 一起由 onClose 清
+        mooncake::GetMooncake().openApp(_schedule_id);
+    }
+}
+
+void AppSettings::_toolSchedule_cb(lv_event_t* e)
+{
+    static_cast<AppSettings*>(lv_event_get_user_data(e))->openSchedule();
 }
 
 void AppSettings::openStocks()

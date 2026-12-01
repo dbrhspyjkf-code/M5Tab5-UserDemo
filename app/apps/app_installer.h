@@ -31,6 +31,7 @@
 #include "app_news/app_news.h"
 #include "app_games/app_games.h"
 #include "app_yt/app_yt.h"
+#include "app_schedule/app_schedule.h"
 #include <cstdlib>
 #include <cstring>
 #include "app_idle_screen/app_idle_screen.h"
@@ -136,6 +137,9 @@ inline void on_install_apps()
 
     auto yt_uptr = std::make_unique<AppYt>();
     AppYt* yt = yt_uptr.get();               // 油管: 工具页入口 (Pi 中继音频版)
+
+    auto sc_uptr = std::make_unique<AppSchedule>();
+    AppSchedule* schedule = sc_uptr.get();   // 日程: 工具页入口 (oneapp 日程卡移植)
 #endif
 
 #ifndef PLATFORM_BUILD_WEB
@@ -171,6 +175,7 @@ inline void on_install_apps()
 #ifndef PLATFORM_BUILD_WEB
     int gm_id  = mooncake::GetMooncake().installApp(std::move(gm_uptr));
     int yt_id  = mooncake::GetMooncake().installApp(std::move(yt_uptr));
+    int sc_id  = mooncake::GetMooncake().installApp(std::move(sc_uptr));
 #endif
 
     // ── Wire close callbacks ──
@@ -179,8 +184,12 @@ inline void on_install_apps()
     // 关闭小智若回主页反而会把底下正在显示的 app 页面拽回主页。
     settings->setCloseCallback([home]() { home->restoreScreen(); });
 #ifndef PLATFORM_BUILD_WEB
-    // LoRa 聊天同样从「工具」页打开, 上拨返回工具页.
-    lora_chat->setCloseCallback([set_id]() {
+    // 油管 (Pi 中继音频版) 同从「工具」页打开, 上拨返回工具页.
+    yt->setCloseCallback([set_id]() {
+        mooncake::GetMooncake().openApp(set_id);
+    });
+    // 日程 (oneapp 日程卡移植) 同从「工具」页打开, 上拨返回工具页.
+    schedule->setCloseCallback([set_id]() {
         mooncake::GetMooncake().openApp(set_id);
     });
 #endif
@@ -275,6 +284,7 @@ inline void on_install_apps()
 #ifndef PLATFORM_BUILD_WEB
     settings->setGamesAppId(gm_id);
     settings->setYtAppId(yt_id);
+    settings->setScheduleAppId(sc_id);
 #endif
     // 主页健康卡长按 → 打开健康 app (工具页同款入口)
     home->setOpenHealthHandler([hl_id]() {
@@ -315,6 +325,7 @@ inline void on_install_apps()
 #ifndef PLATFORM_BUILD_WEB
         else if (strcmp(want, "games") == 0) mooncake::GetMooncake().openApp(gm_id);
         else if (strcmp(want, "youtube") == 0) mooncake::GetMooncake().openApp(yt_id);
+        else if (strcmp(want, "schedule") == 0) mooncake::GetMooncake().openApp(sc_id);
 #endif
     }
 #endif
