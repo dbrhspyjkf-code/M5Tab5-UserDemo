@@ -303,6 +303,8 @@ void AppNews::_rebuildTabs()
         lv_obj_set_width(l, 240 - 16);            // 自定义源名可到 20 字, 超出省略
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(l, zh30(), 0);
+        // 定宽省略框内文字居中 (2026-12-01 用户: 短源名左偏不居中)
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_center(l);
         _tab_btns.push_back(btn);
     }
@@ -379,8 +381,10 @@ void AppNews::_renderList()
     for (int i = 0; i < (int)fd.items.size(); i++) {
         const NItem& it = fd.items[i];
         lv_obj_t* card = lv_obj_create(_scroll);
-        // 卡高 170 (2026-11-05 用户要求字号加大): 标题 30px 2 行区 + 简介 24px 2 行
-        lv_obj_set_size(card, 1232, 170);
+        // 卡高 200 (2026-12-01 重排: 时间戳独占首行右对齐, 标题/简介下移 —
+        // 旧版时间戳叠在标题首行带上, AI 新闻长标题必重叠)。标题 30px 2 行 +
+        // 简介 24px 2 行
+        lv_obj_set_size(card, 1232, 200);
         lv_obj_set_style_bg_color(card, lv_color_hex(theme::cur().card[3]), 0);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(card, 18, 0);
@@ -397,11 +401,10 @@ void AppNews::_renderList()
             self->_openDetail((int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target_obj(e)));
         }, LV_EVENT_CLICKED, this);
 
-        // 标题 (30px, 居中 — 2026-11-05 用户要求; 宽给满卡, 极长首行与
-        // 右上时间戳同层的重叠概率仅 >33 字标题, 接受)
+        // 标题 (30px, 居中 — 2026-11-05 用户要求; 时间戳已另起一行不再重叠)
         lv_obj_t* tl = lv_label_create(card);
         lv_label_set_text(tl, it.t.c_str());
-        lv_obj_set_pos(tl, 24, 16);
+        lv_obj_set_pos(tl, 24, 42);
         lv_obj_set_width(tl, 1184);
         lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_font(tl, zh30(), 0);
@@ -409,11 +412,13 @@ void AppNews::_renderList()
         lv_obj_set_style_text_align(tl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_line_space(tl, 6, 0);
 
-        // 时间 (右上; rss ts 如 "11-05 09:30")
+        // 时间 (首行右对齐独占一行; rss ts 如 "11-05 09:30" — 与标题分层不重叠)
         if (!it.ts.empty()) {
             lv_obj_t* tsl = lv_label_create(card);
             lv_label_set_text(tsl, it.ts.c_str());
-            lv_obj_align(tsl, LV_ALIGN_TOP_RIGHT, -24, 20);
+            lv_obj_set_pos(tsl, 24, 8);
+            lv_obj_set_width(tsl, 1184);
+            lv_obj_set_style_text_align(tsl, LV_TEXT_ALIGN_RIGHT, 0);
             lv_obj_set_style_text_font(tsl, zh24(), 0);
             lv_obj_set_style_text_color(tsl, lv_color_hex(theme::cur().text_dim), 0);
         }
@@ -422,9 +427,9 @@ void AppNews::_renderList()
         if (!it.d.empty()) {
             lv_obj_t* dl = lv_label_create(card);
             lv_label_set_text(dl, it.d.c_str());
-            lv_obj_set_pos(dl, 24, 106);
+            lv_obj_set_pos(dl, 24, 120);
             lv_obj_set_width(dl, 1184);
-            lv_obj_set_height(dl, 64);
+            lv_obj_set_height(dl, 60);
             lv_label_set_long_mode(dl, LV_LABEL_LONG_WRAP);
             lv_obj_set_style_text_font(dl, zh24(), 0);
             lv_obj_set_style_text_color(dl, lv_color_hex(theme::cur().text_dim), 0);
