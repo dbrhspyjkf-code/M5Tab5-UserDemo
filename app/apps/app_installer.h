@@ -32,6 +32,9 @@
 #include "app_games/app_games.h"
 #include "app_yt/app_yt.h"
 #include "app_schedule/app_schedule.h"
+#ifndef PLATFORM_BUILD_WEB
+#include "app_hermes/app_hermes.h"
+#endif
 #include <cstdlib>
 #include <cstring>
 #include "app_idle_screen/app_idle_screen.h"
@@ -140,6 +143,9 @@ inline void on_install_apps()
 
     auto sc_uptr = std::make_unique<AppSchedule>();
     AppSchedule* schedule = sc_uptr.get();   // 日程: 工具页入口 (oneapp 日程卡移植)
+
+    auto hm_uptr = std::make_unique<AppHermes>();
+    AppHermes* hermes = hm_uptr.get();       // Hermes: 工具页入口 (hermes-gadget.v1)
 #endif
 
 #ifndef PLATFORM_BUILD_WEB
@@ -176,6 +182,7 @@ inline void on_install_apps()
     int gm_id  = mooncake::GetMooncake().installApp(std::move(gm_uptr));
     int yt_id  = mooncake::GetMooncake().installApp(std::move(yt_uptr));
     int sc_id  = mooncake::GetMooncake().installApp(std::move(sc_uptr));
+    int hm_id  = mooncake::GetMooncake().installApp(std::move(hm_uptr));
 #endif
 
     // ── Wire close callbacks ──
@@ -190,6 +197,10 @@ inline void on_install_apps()
     });
     // 日程 (oneapp 日程卡移植) 同从「工具」页打开, 上拨返回工具页.
     schedule->setCloseCallback([set_id]() {
+        mooncake::GetMooncake().openApp(set_id);
+    });
+    // Hermes (hermes-gadget.v1 客户端) 同从「工具」页打开, 上拨返回工具页.
+    hermes->setCloseCallback([set_id]() {
         mooncake::GetMooncake().openApp(set_id);
     });
 #endif
@@ -270,6 +281,11 @@ inline void on_install_apps()
     yt->setRadioStopper([radio]() { radio->pauseForFocus(); });
     // 反向: 收音机开播踢油管
     radio->setYtStopper([yt]() { yt->pauseForFocus(); });
+#ifndef PLATFORM_BUILD_WEB
+    // Hermes 录音/播报时暂停后台收音机和油管, 避免双路混音
+    hermes->setRadioStopper([radio]() { radio->pauseForFocus(); });
+    hermes->setYtStopper([yt]() { yt->pauseForFocus(); });
+#endif
 
 #ifndef PLATFORM_BUILD_WEB
     settings->setLoraChatAppId(lc_id);
@@ -285,6 +301,7 @@ inline void on_install_apps()
     settings->setGamesAppId(gm_id);
     settings->setYtAppId(yt_id);
     settings->setScheduleAppId(sc_id);
+    settings->setHermesAppId(hm_id);
     // 主页「提醒 / 日程」卡点击直达日程 app (2026-12-01; 卡数据源也是同一份)
     home->setOpenScheduleHandler([sc_id]() { mooncake::GetMooncake().openApp(sc_id); });
 #endif

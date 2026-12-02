@@ -579,14 +579,20 @@ void AppSettings::_buildToolsPage()
     // (2026-10-27 用户要求参考智能家居布局、少留白、上下对齐).
     // img==nullptr 走图形分支 (不依赖字体): kind==0 LED 点阵 (灯阵) /
     // kind==1 信封 (邮件) / kind==2 NFC 圆环 (RFID).
-    constexpr int TW = 296, TH = 160, GAP_X = 16, GAP_Y = 12, MARGIN = 24;  // 4 列 × 4 行一屏装下 (2026-11-05 TH 206→160 防滚动吞上拨)
+#ifdef PLATFORM_BUILD_WEB
+    constexpr int TW = 296, TH = 160, GAP_X = 16, GAP_Y = 12, MARGIN = 24, Y0 = 20;
+#else
+    // 4 列 × 5 行一屏装下 (2026-12-02 加第 17 项 Hermes: TH 160→128, GAP_Y 12→10,
+    // Y0 20→16, 末行底 16 + 4*138 + 128 = 696 < 720, 页面仍不滚动防吞上拨)
+    constexpr int TW = 296, TH = 128, GAP_X = 16, GAP_Y = 10, MARGIN = 24, Y0 = 16;
+#endif
     auto make_tile = [&](int col, int row, const lv_image_dsc_t* img, int img_w,
                          const char* label, lv_event_cb_t cb,
                          int img_scale = 256, int icon_x = 12,
                          int img_scale_y = -1,
                          int kind = 0) {
         const int x = MARGIN + col * (TW + GAP_X);
-        const int y = 20 + row * (TH + GAP_Y);
+        const int y = Y0 + row * (TH + GAP_Y);
         lv_obj_t* tile = lv_obj_create(_tools_page);
         lv_obj_set_size(tile, TW, TH);
         lv_obj_align(tile, LV_ALIGN_TOP_LEFT, x, y);
@@ -878,6 +884,22 @@ void AppSettings::_buildToolsPage()
                     tool_accent_rect(tile, C_ACCENT, fx + 30, fy + 19 + r * 20, 40, 5, 3);
                 }
                 lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
+            } else if (kind == 18) {
+                // Hermes — 羽翼圆环徽章 (中心圆脸+双眼+左右双翼, 2026-12-02
+                // Hermes Gadget 客户端 tile, 参考 CardputerZero hermes-gadget)
+                const int IW = 96;
+                const int start = (TW - IW - ICON_GAP - name_w) / 2;
+                const int icx = start + IW / 2, icy = TH / 2;
+                tool_accent_frame(tile, C_ACCENT, icx - 24, icy - 24, 48, 48, 24, 6);   // 中心圆环
+                tool_accent_rect(tile, C_ACCENT, icx - 10, icy - 8, 7, 11, 3);          // 左眼
+                tool_accent_rect(tile, C_ACCENT, icx + 3,  icy - 8, 7, 11, 3);          // 右眼
+                tool_accent_rect(tile, C_ACCENT, icx - 7,  icy + 8, 14, 4, 2);          // 微笑嘴
+                // 左右双翼 (上长下短, 象征 Hermes 飞翼)
+                tool_accent_rect(tile, C_ACCENT, icx - 44, icy - 16, 20, 6, 3);
+                tool_accent_rect(tile, C_ACCENT, icx - 39, icy - 3,  15, 6, 3);
+                tool_accent_rect(tile, C_ACCENT, icx + 24, icy - 16, 20, 6, 3);
+                tool_accent_rect(tile, C_ACCENT, icx + 24, icy - 3,  15, 6, 3);
+                lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
             } else {
                 // 3x3 实心圆点网格, 象征 8x8 LED 矩阵缩略图.
                 // 不用 LV_SYMBOL_BULLET (依赖字体覆盖, 16px montserrat 渲染可能出方框),
@@ -984,6 +1006,10 @@ void AppSettings::_buildToolsPage()
     // 第 4 行第 4 列: 日程 (ZERO oneapp 日程卡移植, noteserver /v1/sched,
     //   与想法云同账号; 2026-12-01) 图标走 kind=17 清单板分支
     make_tile(3, 3, nullptr, 130, "日 程", _toolSchedule_cb, 256, 12, -1, 17);
+
+    // 第 5 行第 1 列: Hermes (Hermes Gadget v1 客户端, 连 OrangePi :8765/gadget,
+    //   参考 CardputerZero hermes-gadget; 2026-12-02) 图标走 kind=18 飞翼圆环分支
+    make_tile(0, 4, nullptr, 130, "Hermes", _toolHermes_cb, 256, 12, -1, 18);
 #endif  // !PLATFORM_BUILD_WEB
 }
 
@@ -1120,6 +1146,19 @@ void AppSettings::openSchedule()
 void AppSettings::_toolSchedule_cb(lv_event_t* e)
 {
     static_cast<AppSettings*>(lv_event_get_user_data(e))->openSchedule();
+}
+
+void AppSettings::openHermes()
+{
+    if (_hermes_id > 0) {
+        _tools_page = nullptr;   // 子 app 打开后本页随 _scr 一起由 onClose 清
+        mooncake::GetMooncake().openApp(_hermes_id);
+    }
+}
+
+void AppSettings::_toolHermes_cb(lv_event_t* e)
+{
+    static_cast<AppSettings*>(lv_event_get_user_data(e))->openHermes();
 }
 
 void AppSettings::openStocks()

@@ -76,6 +76,10 @@ public:
     void setScheduleAppId(int id) { _schedule_id = id; }
     void openSchedule();  // 工具页 tile → 打开日程 app
 
+    // AppHermes (Hermes Gadget 客户端: ws://OrangePi:8765/gadget, 参考 CardputerZero) 的 mooncake app id.
+    void setHermesAppId(int id) { _hermes_id = id; }
+    void openHermes();    // 工具页 tile → 打开 Hermes app
+
     // ── 主页信封角标 ──
     // 2026-11-23 起取消后台定时拉取 (原主页 120s fetchEmail 轮询已整体删除):
     // 只在打开邮件页时由 mailcFetchAccts worker 按需 sweep 并写入此值, 主页
@@ -112,6 +116,7 @@ private:
     int _games_id     = -1;
     int _yt_id        = -1;
     int _schedule_id  = -1;
+    int _hermes_id    = -1;
 
     lv_indev_t* _gesture_indev = nullptr;
     lv_obj_t*   _scr        = nullptr;
@@ -325,4 +330,5 @@ private:
     static void _toolGames_cb(lv_event_t* e);   // tools tile → open 游戏合集 (2026-11-06)
     static void _toolYt_cb(lv_event_t* e);      // tools tile → open 油管 (2026-11-06)
     static void _toolSchedule_cb(lv_event_t* e); // tools tile → open 日程 (2026-12-01)
+    static void _toolHermes_cb(lv_event_t* e);   // tools tile → open Hermes (2026-12-02)
 };
