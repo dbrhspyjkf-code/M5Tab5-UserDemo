@@ -415,5 +415,8 @@ private:
     // ── 手势 ──
     void _installSwipeGesture();
     void _removeSwipeGesture();
+    // 回调必须是可寻址函数指针: lv_indev_remove_event_cb_with_user_data 按
+    // (cb, user_data) 双条件精确匹配, 传 nullptr 是静默 no-op (2026-12-02 panic)。
+    static void _swipeEvtCb(lv_event_t* e);
     void _requestClose() { if (_close_cb) _close_cb(); }
 };

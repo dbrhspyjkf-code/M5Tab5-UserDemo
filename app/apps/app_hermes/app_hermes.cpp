@@ -3595,6 +3595,74 @@ void AppHermes::_hideKeyboard()
 
 // ═══════════════════════ 底缘上拨退出手势 ════════════════════════════════
 
+// indev 手势回调 (必须可寻址函数指针: lv_indev_remove_event_cb_with_user_data
+// 按 (cb, user_data) 精确匹配, nullptr 是静默 no-op —— 2026-12-02 panic 实锤)
+void AppHermes::_swipeEvtCb(lv_event_t* e)
+{
+    auto* ctx = static_cast<SwipeCtx*>(lv_event_get_user_data(e));
+    auto alive = ctx->alive.lock();
+    if (!alive || !*alive) return;
+    AppHermes* app = ctx->app;
+    if (!app->_scr || lv_screen_active() != app->_scr) return;  // 前台守卫
+
+    lv_indev_t* dev = static_cast<lv_indev_t*>(lv_event_get_target(e));
+    const lv_event_code_t code = lv_event_get_code(e);
+    lv_point_t p;
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(dev, &p);
+        ctx->press_x = p.x;
+        ctx->press_y = p.y;
+        ctx->scroll_at_press = app->_chat_scroll
+                                   ? lv_obj_get_scroll_y(app->_chat_scroll) : 0;
+        return;
+    }
+    bool hit = false;
+    if (code == LV_EVENT_GESTURE) {
+        hit = lv_indev_get_gesture_dir(dev) == LV_DIR_TOP && ctx->press_y > 650;
+    } else if (code == LV_EVENT_RELEASED) {
+        lv_indev_get_point(dev, &p);
+        const int dx = p.x - ctx->press_x, dy = p.y - ctx->press_y;
+        hit = ctx->press_y > 650 && dy < -120 && abs(dy) > abs(dx) * 2;
+    }
+    if (!hit) return;
+
+    // 双轨 500ms 去重 (LVGL9 GESTURE + RELEASED 铁律)
+    uint32_t now = GetHAL()->millis();
+    if (now - ctx->last_fire_ms < 500) return;
+    ctx->last_fire_ms = now;
+
+    bool kb_vis = app->_kb && !lv_obj_has_flag(app->_kb, LV_OBJ_FLAG_HIDDEN);
+    if (kb_vis) {
+        app->_hideKeyboard();
+        return;
+    }
+    if (app->_modal) {
+        if (app->_modal_kind == ModalKind::Prompt || app->_modal_kind == ModalKind::Choice) {
+            return;  // 确认/选择框用按钮明确作答
+        }
+        auto* defer = new SwipeCtx{*ctx};
+        lv_async_call([](void* u) {
+            auto* c = static_cast<SwipeCtx*>(u);
+            auto a = c->alive.lock();
+            if (a && *a && c->app->_modal) c->app->_closeModal();
+            delete c;
+        }, defer);
+        return;
+    }
+    // 聊天区正在滚动时不误退
+    if (app->_chat_scroll &&
+        abs((int)lv_obj_get_scroll_y(app->_chat_scroll) - ctx->scroll_at_press) > 10) {
+        return;
+    }
+    auto* defer = new SwipeCtx{*ctx};
+    lv_async_call([](void* u) {
+        auto* c = static_cast<SwipeCtx*>(u);
+        auto a = c->alive.lock();
+        if (a && *a) c->app->_requestClose();
+        delete c;
+    }, defer);
+}
+
 void AppHermes::_installSwipeGesture()
 {
     _removeSwipeGesture();
@@ -3602,70 +3670,7 @@ void AppHermes::_installSwipeGesture()
          indev = lv_indev_get_next(indev)) {
         if (lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) continue;
         _gesture_ctx = new SwipeCtx{this, _alive, 0, 0, 0, 0};
-        lv_indev_add_event_cb(indev, [](lv_event_t* e) {
-            auto* ctx = static_cast<SwipeCtx*>(lv_event_get_user_data(e));
-            auto alive = ctx->alive.lock();
-            if (!alive || !*alive) return;
-            AppHermes* app = ctx->app;
-            if (!app->_scr || lv_screen_active() != app->_scr) return;  // 前台守卫
-
-            lv_indev_t* dev = static_cast<lv_indev_t*>(lv_event_get_target(e));
-            const lv_event_code_t code = lv_event_get_code(e);
-            lv_point_t p;
-            if (code == LV_EVENT_PRESSED) {
-                lv_indev_get_point(dev, &p);
-                ctx->press_x = p.x;
-                ctx->press_y = p.y;
-                ctx->scroll_at_press = app->_chat_scroll
-                                           ? lv_obj_get_scroll_y(app->_chat_scroll) : 0;
-                return;
-            }
-            bool hit = false;
-            if (code == LV_EVENT_GESTURE) {
-                hit = lv_indev_get_gesture_dir(dev) == LV_DIR_TOP && ctx->press_y > 650;
-            } else if (code == LV_EVENT_RELEASED) {
-                lv_indev_get_point(dev, &p);
-                const int dx = p.x - ctx->press_x, dy = p.y - ctx->press_y;
-                hit = ctx->press_y > 650 && dy < -120 && abs(dy) > abs(dx) * 2;
-            }
-            if (!hit) return;
-
-            // 双轨 500ms 去重 (LVGL9 GESTURE + RELEASED 铁律)
-            uint32_t now = GetHAL()->millis();
-            if (now - ctx->last_fire_ms < 500) return;
-            ctx->last_fire_ms = now;
-
-            bool kb_vis = app->_kb && !lv_obj_has_flag(app->_kb, LV_OBJ_FLAG_HIDDEN);
-            if (kb_vis) {
-                app->_hideKeyboard();
-                return;
-            }
-            if (app->_modal) {
-                if (app->_modal_kind == ModalKind::Prompt || app->_modal_kind == ModalKind::Choice) {
-                    return;  // 确认/选择框用按钮明确作答
-                }
-                auto* defer = new SwipeCtx{*ctx};
-                lv_async_call([](void* u) {
-                    auto* c = static_cast<SwipeCtx*>(u);
-                    auto a = c->alive.lock();
-                    if (a && *a && c->app->_modal) c->app->_closeModal();
-                    delete c;
-                }, defer);
-                return;
-            }
-            // 聊天区正在滚动时不误退
-            if (app->_chat_scroll &&
-                abs((int)lv_obj_get_scroll_y(app->_chat_scroll) - ctx->scroll_at_press) > 10) {
-                return;
-            }
-            auto* defer = new SwipeCtx{*ctx};
-            lv_async_call([](void* u) {
-                auto* c = static_cast<SwipeCtx*>(u);
-                auto a = c->alive.lock();
-                if (a && *a) c->app->_requestClose();
-                delete c;
-            }, defer);
-        }, LV_EVENT_ALL, _gesture_ctx);
+        lv_indev_add_event_cb(indev, &AppHermes::_swipeEvtCb, LV_EVENT_ALL, _gesture_ctx);
         _gesture_indev = indev;
         break;
     }
@@ -3674,8 +3679,15 @@ void AppHermes::_installSwipeGesture()
 void AppHermes::_removeSwipeGesture()
 {
     if (_gesture_indev) {
-        lv_indev_remove_event_cb_with_user_data(_gesture_indev, nullptr, _gesture_ctx);
-        delete _gesture_ctx;
+        // 必须传精确函数指针 (传 nullptr 永不匹配 = 回调残留 + ctx 悬挂 UAF)
+        uint32_t removed = lv_indev_remove_event_cb_with_user_data(
+            _gesture_indev, &AppHermes::_swipeEvtCb, _gesture_ctx);
+        if (removed == 0) {
+            mclog::tagWarn(TAG, "swipe cb not removed (indev mismatch?) — leaking ctx");
+            // 没移除成功就绝不 delete, 退化成 app_schedule 的安全泄漏模式
+        } else {
+            delete _gesture_ctx;
+        }
         _gesture_indev = nullptr;
         _gesture_ctx = nullptr;
     }
