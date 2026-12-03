@@ -40,13 +40,14 @@ void AppGames::onOpen()
     _installSwipeGesture();
 
     _tick = lv_timer_create(_tickCb, 1000, this);
+    _stk_tick = lv_timer_create(_stkTickCb, 30, this);   // 堆塔扫动 (cb 内自守卫 tab)
 
-    // 桌面调试: TAB5_GAMES_TAB=0..3 直落指定游戏 (SDL 合成点击不可靠, 同
+    // 桌面调试: TAB5_GAMES_TAB=0..4 直落指定游戏 (SDL 合成点击不可靠, 同
     // TAB5_LOTTERY_TAB 惯例)
 #ifdef PLATFORM_BUILD_DESKTOP
     if (const char* t = getenv("TAB5_GAMES_TAB")) {
         int tab = atoi(t);
-        if (tab >= 0 && tab <= 3) _setTab(tab);
+        if (tab >= 0 && tab <= 4) _setTab(tab);
     }
 #endif
 }
@@ -60,6 +61,7 @@ void AppGames::onRunning()
         _removeSwipeGesture();
         _teardownTimers();
         _popKillAnims();
+        _stkTeardown();   // 堆塔画布缓冲/碎块动画回收 (异步删屏前先摘)
         lv_obj_t* scr = _scr;
         _nullUiPtrs();
         _scr = nullptr;
@@ -95,10 +97,10 @@ void AppGames::_buildUi()
     _scr = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(_scr, lv_color_hex(C_BG()), 0);
 
-    // 顶部 tab 栏: 4 个 CHECKABLE 按钮 (lottery 3 tab 同款)
-    const char* names[4] = {"翻牌", "星星", "扫雷", "数独"};
-    for (int i = 0; i < 4; i++) {
-        lv_obj_t* btn = gmu::chip_btn(_scr, names[i], 40 + i * 196, 8, 180, 48,
+    // 顶部 tab 栏: 5 个 CHECKABLE 按钮 (lottery 3 tab 同款; 5×180 + 4×65 边距 40)
+    const char* names[5] = {"翻牌", "星星", "扫雷", "数独", "堆塔"};
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t* btn = gmu::chip_btn(_scr, names[i], 40 + i * 245, 8, 180, 48,
                                       C_ACC(),
                                       [](lv_event_t* e) {
                                           auto* self = static_cast<AppGames*>(lv_event_get_user_data(e));
@@ -110,8 +112,8 @@ void AppGames::_buildUi()
         _tab_btns[i] = btn;
     }
 
-    // 4 个全宽页面容器 (y=64 起), 常驻不销毁 — 切 tab 保局面
-    for (int i = 0; i < 4; i++) {
+    // 5 个全宽页面容器 (y=64 起), 常驻不销毁 — 切 tab 保局面
+    for (int i = 0; i < 5; i++) {
         lv_obj_t* pg = lv_obj_create(_scr);
         if (!pg) return;   // coredump 实锤: LVGL 低内存返回 NULL 不可解引用
         lv_obj_set_size(pg, SCREEN_W, SCREEN_H - TAB_H);
@@ -127,6 +129,7 @@ void AppGames::_buildUi()
     _buildPopPage();
     _buildMinesPage();
     _buildSudokuPage();
+    _buildStackPage();
 
     _setTab(0);
 }
@@ -134,8 +137,8 @@ void AppGames::_buildUi()
 void AppGames::_setTab(int tab)
 {
     _tab = tab;
-    if (tab < 0 || tab > 3 || !_pages[tab]) return;
-    for (int i = 0; i < 4; i++) {
+    if (tab < 0 || tab > 4 || !_pages[tab]) return;
+    for (int i = 0; i < 5; i++) {
         if (_tab_btns[i]) {
             if (i == tab) lv_obj_add_state(_tab_btns[i], LV_STATE_CHECKED);
             else lv_obj_remove_state(_tab_btns[i], LV_STATE_CHECKED);
@@ -143,6 +146,10 @@ void AppGames::_setTab(int tab)
         if (_pages[i]) lv_obj_add_flag(_pages[i], LV_OBJ_FLAG_HIDDEN);
     }
     if (_pages[tab]) lv_obj_clear_flag(_pages[tab], LV_OBJ_FLAG_HIDDEN);
+    if (tab == 4) {
+        _stkEnsure();        // 首次进页惰性建画布
+        _stkRedrawTower();   // 进页重绘 (主题切换同步; 无缓冲时自守卫)
+    }
 }
 
 void AppGames::_tickCb(lv_timer_t* t)
@@ -170,6 +177,7 @@ void AppGames::_tickCb(lv_timer_t* t)
 void AppGames::_teardownTimers()
 {
     if (_tick) { lv_timer_del(_tick); _tick = nullptr; }
+    if (_stk_tick) { lv_timer_del(_stk_tick); _stk_tick = nullptr; }
     if (_mem_timer) { lv_timer_del(_mem_timer); _mem_timer = nullptr; }
     if (_pop_t1) { lv_timer_del(_pop_t1); _pop_t1 = nullptr; }
     if (_pop_t2) { lv_timer_del(_pop_t2); _pop_t2 = nullptr; }
@@ -398,6 +406,14 @@ void AppGames::_nullUiPtrs()
     for (auto& c : _sud_num_btns) c = nullptr;
     for (auto& c : _sud_num_cnts) c = nullptr;
 
+    // 堆塔: 对象随屏销毁只清引用; 缓冲回收在 _stkTeardown (失焦/onClose 两路已调)
+    _stk_canvas = _stk_mv_canvas = nullptr;
+    _stk_canvas_buf = nullptr;
+    _stk_mv_buf = nullptr;
+    _stk_ring = nullptr;
+    _stk_score_lbl = _stk_hint_lbl = nullptr;
+    _stk_falling.clear();
+
     _modal = _modal_card = _modal_title = _modal_body = _modal_btn1 = _modal_btn2 = nullptr;
     _modal_yes = nullptr;
 }
@@ -407,6 +423,7 @@ void AppGames::_destroyUi()
     _removeSwipeGesture();
     _teardownTimers();
     _popKillAnims();
+    _stkTeardown();
     _modal_yes = nullptr;
     lv_obj_t* scr = _scr;
     _nullUiPtrs();

@@ -1,20 +1,23 @@
 #pragma once
 /*
- * app_games — 小游戏合集 (2026-11-05)。
+ * app_games — 小游戏合集 (2026-11-05; 2026-12-03 加第 5 个「堆塔」)。
  *
- * 自 car-dash 车机页 4 个触屏特化小游戏移植 (纯点按/长按、零素材):
+ * 自 car-dash 车机页小游戏移植 (纯点按/长按、零素材):
  *   翻牌  memory  — 翻两张配对, 轻松 4×3 / 标准 6×4 / 挑战 8×5, 最佳=最少步数
  *   星星  popstar — 同色消除 14×6 五色, 首点选中再点消除, n²×5 计分, 全清 +2000
  *   扫雷  mines   — 短点翻开 / 长按插旗 (全局 indev 阈值, stocks/home 设了 500ms),
  *                   首点 3×3 必安全, 最佳=最短用时
  *   数独  sudoku  — 回溯生成+挖洞唯一解 (worker), 数字键盘带剩余计数, 笔记模式,
  *                   错格即时标红 (对照唯一解), 最佳=最短用时
+ *   堆塔  stack   — car-dash games/stack (Three.js) 等距 2D 重绘版: 方块 x/z
+ *                   交替扫动点屏落块, overlap 切块+碎块坠落, |Δ|<0.12 吸附,
+ *                   最佳=最高层数 (canvas 直绘, 见 game_stack.cpp 头注)
  *
- * 4 tab 常驻同屏 (app_lottery 同款), 切 tab 不重建保局面; 结算/重开确认共用
+ * 5 tab 常驻同屏 (app_lottery 同款), 切 tab 不重建保局面; 结算/重开确认共用
  * 一个 modal。最佳成绩存 NVS (hal setConfig, gm_* 前缀, 按难度档)。
  * 上拨回工具页 (底缘 y>650 起手, lottery/stocks 同款双轨 500ms 去重 + 前台守卫;
  * 手势 alive 旗标成对铁律 b275e71)。桌面调试: TAB5_OPEN_APP=games 直开,
- * TAB5_GAMES_TAB=0..3 直落指定游戏。
+ * TAB5_GAMES_TAB=0..4 直落指定游戏。
  */
 #include <mooncake.h>
 #include <lvgl.h>
@@ -73,8 +76,8 @@ private:
     void _setTab(int tab);
     void _teardownTimers();   // tick/翻牌/星星动画链计时器统一清理 (失焦+关闭共用)
     lv_obj_t* _scr = nullptr;
-    lv_obj_t* _tab_btns[4] = {nullptr, nullptr, nullptr, nullptr};
-    lv_obj_t* _pages[4]    = {nullptr, nullptr, nullptr, nullptr};
+    lv_obj_t* _tab_btns[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    lv_obj_t* _pages[5]    = {nullptr, nullptr, nullptr, nullptr, nullptr};
     int _tab = 0;
     lv_timer_t* _tick = nullptr;   // 1s 计时 (扫雷/数独用时), cb 只动 UI 线程安全成员
     static void _tickCb(lv_timer_t* t);
@@ -218,6 +221,54 @@ private:
     std::vector<uint8_t> _sud_puz_buf, _sud_sol_buf;
     std::atomic<bool> _sud_ready{false};
     std::atomic<bool> _sud_gen_in_flight{false};
+
+    // ── tab4 堆塔 (game_stack.cpp; 等距投影常量在同 cpp 文件级) ──
+    static constexpr int STK_MV_W      = 320;   // 移动块/碎块小 canvas (内容中心居中)
+    static constexpr int STK_MV_H      = 240;
+    static constexpr int STK_MAX_LAYERS = 200;
+    void _buildStackPage();
+    void _stkEnsure();           // 首次进 tab 分配画布缓冲 + 待机预览
+    void _stkResetIdle();        // 归零到基座 (待机/开局共用)
+    void _stkStart();            // (重)开局: 派出首个移动块
+    void _stkTap();              // 页面按下: 待开/结束→开局, 进行中→落块
+    void _stkPlace();            // 落块: overlap 切块+碎块+下一块
+    void _stkMiss();             // 全悬空/扫出界: 整块坠落+结算 modal
+    void _stkSpawnMoving();      // 追加移动块 (方向交替, 从 -10 出发)
+    void _stkOverhang(int li, float cx, float cz, float w, float d);   // 碎块坠落动画
+    static void _stkFallDoneCb(lv_anim_t* a);   // ready_cb 须类静态 (访问私有成员)
+    void _stkFallDone(lv_obj_t* c);
+    void _stkRingAt(int li);     // perfect 扩散圈
+    static void _stkRingDoneCb(lv_anim_t* a);
+    void _stkRingDone(lv_obj_t* r);
+    void _stkRedrawTower();      // 塔身大 canvas 全重绘 (落块/开局/进 tab)
+    float _stkCamH();            // 相机锚定层高 max(n-1,4)
+    void _stkMvLayout(int li, int& ox, int& oy);
+    void _stkMvDraw(int li);     // 移动块内容 (生成时画一次)
+    void _stkMvPlace(int li);    // 移动块每 tick 只挪位置
+    void _stkRefreshScore();
+    void _stkKillAnims();        // 碎块/圈动画清理 (开局/拆屏防悬垂)
+    void _stkTeardown();         // 动画+画布对象+堆缓冲回收 (失焦/关闭共用)
+    static void _stkTapCb(lv_event_t* e);
+    static void _stkNewCb(lv_event_t* e);
+    static void _stkTickCb(lv_timer_t* t);
+    float _stk_x[STK_MAX_LAYERS] = {};   // 块中心世界坐标 (格)
+    float _stk_z[STK_MAX_LAYERS] = {};
+    float _stk_w[STK_MAX_LAYERS] = {};
+    float _stk_d[STK_MAX_LAYERS] = {};
+    uint8_t _stk_dir[STK_MAX_LAYERS] = {};   // 扫动轴 0=x 1=z (基座为哨兵 1)
+    int _stk_n = 0;
+    int _stk_state = 0;      // 0 待开始 1 进行中 2 结束
+    int _stk_score = 0, _stk_best = 0;
+    int64_t _stk_last_ms = 0;
+    lv_obj_t* _stk_canvas = nullptr;       // 塔身 1280×656 RGB565
+    uint16_t* _stk_canvas_buf = nullptr;
+    lv_obj_t* _stk_mv_canvas = nullptr;    // 移动块 320×240 ARGB
+    uint32_t* _stk_mv_buf = nullptr;
+    std::vector<lv_obj_t*> _stk_falling;   // 坠落中碎块 canvas (user_data=缓冲)
+    lv_obj_t* _stk_ring = nullptr;
+    lv_obj_t* _stk_score_lbl = nullptr;
+    lv_obj_t* _stk_hint_lbl = nullptr;
+    lv_timer_t* _stk_tick = nullptr;
 
     // ── 手势 (上拨退出; GESTURE + RELEASED 位移双轨 500ms 去重) ──
     // SwipeCtx 在 cpp 匿名空间定义+分配+使用一体 (app_lottery/stocks 同款)。
