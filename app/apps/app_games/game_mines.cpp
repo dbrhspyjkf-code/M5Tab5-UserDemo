@@ -3,7 +3,8 @@
 // 点开格 / 长按插旗 (全局 indev 长按阈值, stocks/home 已设 500ms, 不改全局);
 // 首点必安全 (雷区在首次翻开时生成, 避开首点 3×3); 0 格 BFS 展开;
 // 剩余雷数 = 雷总数 − 已插旗; 通关判据 = 非雷格全部翻开。
-// 原版 💥🚩 emoji → 矢量现画 (旗=杆+面, 雷=圆盘); 数字 1-8 经典配色。
+// 原版 💥🚩 emoji → 现: 雷=icons8 水雷 96x96 图 (mine_icon.c, RGB565A8),
+// 旗=矢量现画 (杆+面); 数字 1-8 经典配色。
 // 格子子对象按需创建 (216 格 × 常驻子对象太贵); 最佳用时按难度存 NVS。
 #include "app_games.h"
 #include "gmu.h"
@@ -11,6 +12,9 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+
+// 雷图标 (mine_icon.c 生成, icons8 水雷)
+extern const lv_image_dsc_t mine_icon_dsc;
 
 // 数字 1-8 配色 (暗底亮字, 经典扫雷色系)
 static const uint32_t kNumColors[9] = {
@@ -184,17 +188,13 @@ void AppGames::_minRender(int i)
     if (_min_rev[i]) {
         if (_min_mine[i]) {
             lv_obj_set_style_bg_color(cell, lv_color_hex(C_DANGER()), 0);
-            // 雷: 深色圆盘
-            lv_obj_t* m = lv_obj_create(cell);
+            // 雷: icons8 水雷图 (96px 源, 缩放到格宽 58%)
+            lv_obj_t* m = lv_image_create(cell);
             if (m) {
-                const int s = lv_obj_get_width(cell) / 2;
-                lv_obj_set_size(m, s, s);
+                lv_image_set_src(m, &mine_icon_dsc);
+                const int lw = lv_obj_get_width(cell);
+                lv_image_set_scale(m, lw * 14848 / 9600);   // 256=100% → 格宽 58%
                 lv_obj_center(m);
-                lv_obj_set_style_radius(m, LV_RADIUS_CIRCLE, 0);
-                lv_obj_set_style_bg_color(m, lv_color_hex(0x1A0505), 0);
-                lv_obj_set_style_border_width(m, 0, 0);
-                lv_obj_set_style_pad_all(m, 0, 0);
-                lv_obj_clear_flag(m, LV_OBJ_FLAG_SCROLLABLE);
                 lv_obj_clear_flag(m, LV_OBJ_FLAG_CLICKABLE);
             }
         } else {
