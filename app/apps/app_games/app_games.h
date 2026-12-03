@@ -240,8 +240,9 @@ private:
     void _stkRingAt(int li);     // perfect 扩散圈
     static void _stkRingDoneCb(lv_anim_t* a);
     void _stkRingDone(lv_obj_t* r);
-    void _stkRedrawTower();      // 塔身大 canvas 全重绘 (落块/开局/进 tab)
-    float _stkCamH();            // 相机锚定层高 max(n-1,4)
+    void _stkRedrawTower();      // 塔身大 canvas 全重绘 (落块/开局/进 tab/相机滑动期逐帧)
+    float _stkCamH();            // 相机锚定层高 (浮点, tick 内向 target 平滑滑动)
+    float _stkCamTarget();       // 相机目标 = max(n-1,4)
     void _stkMvLayout(int li, int& ox, int& oy);
     void _stkMvDraw(int li);     // 移动块内容 (生成时画一次)
     void _stkMvPlace(int li);    // 移动块每 tick 只挪位置
@@ -257,9 +258,13 @@ private:
     float _stk_d[STK_MAX_LAYERS] = {};
     uint8_t _stk_dir[STK_MAX_LAYERS] = {};   // 扫动轴 0=x 1=z (基座为哨兵 1)
     int _stk_n = 0;
+    int _stk_mv_li = -1;     // 移动块层号 (塔身重绘跳过它——烘进塔身=相机滑动期
+                             // 冻结出「幽灵方块」, 真块在 mv 画布继续扫)
     int _stk_state = 0;      // 0 待开始 1 进行中 2 结束
     int _stk_score = 0, _stk_best = 0;
     int64_t _stk_last_ms = 0;
+    float _stk_cam = 4.0f;   // 相机当前锚 (落块后向 target 平滑滑, 原版 camera-rise 同款;
+                             // 硬跳版=整塔瞬移 52px 「剩下部分变了位置」的根因)
     lv_obj_t* _stk_canvas = nullptr;       // 塔身 1280×656 RGB565
     uint16_t* _stk_canvas_buf = nullptr;
     lv_obj_t* _stk_mv_canvas = nullptr;    // 移动块 320×240 ARGB

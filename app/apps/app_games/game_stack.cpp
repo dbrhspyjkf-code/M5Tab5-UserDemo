@@ -287,6 +287,8 @@ void AppGames::_stkResetIdle()
     _stk_d[0] = STK_BOX;
     _stk_dir[0] = 1;   // 哨兵: 首个移动块 = 1−1 = 0 (x 轴, 原版 init 同款)
     _stk_score = 0;
+    _stk_cam = 4.0f;
+    _stk_mv_li = -1;
     if (_stk_hint_lbl) lv_obj_clear_flag(_stk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
     if (_stk_mv_canvas) lv_obj_add_flag(_stk_mv_canvas, LV_OBJ_FLAG_HIDDEN);
     _stkRefreshScore();
@@ -373,6 +375,7 @@ void AppGames::_stkSpawnMoving()
         _stk_x[li] = _stk_x[top];
     }
     _stk_n++;
+    _stk_mv_li = li;
     _stkMvDraw(li);
     if (_stk_mv_canvas) {
         lv_obj_clear_flag(_stk_mv_canvas, LV_OBJ_FLAG_HIDDEN);
@@ -401,7 +404,9 @@ void AppGames::_stkPlace()
     const bool perfect = fabsf(delta) < STK_PERFECT;
     if (perfect) delta = 0;
 
-    // 切块 (原版 cutBox: 宽/深收到 overlap, 中心回移 Δ/2)
+    // 切块 (原版 cutBox: 宽/深收到 overlap, 中心回移 Δ/2); 顶层转为已放置,
+    // 塔身重绘可包含它 (移动块身份解除)
+    _stk_mv_li = -1;
     if (axis == 0) {
         _stk_w[top] = overlap;
         _stk_x[top] -= delta / 2;
@@ -444,6 +449,8 @@ void AppGames::_stkMiss()
     gm_audio::tone(180.0f, 0.3);
     const int top = _stk_n - 1;
     if (top >= 0) _stkOverhang(top, _stk_x[top], _stk_z[top], _stk_w[top], _stk_d[top]);
+    _stk_mv_li = -1;
+    _stk_n--;   // 失败块整体坠落, 从堆栈摘除 (原版 scene.remove 同款)
     if (_stk_mv_canvas) lv_obj_add_flag(_stk_mv_canvas, LV_OBJ_FLAG_HIDDEN);
 
     const bool is_best = _stk_score > _stk_best;
@@ -463,6 +470,11 @@ void AppGames::_stkMiss()
 //  渲染
 // ════════════════════════════════════════════════════════════════════════════
 float AppGames::_stkCamH()
+{
+    return _stk_cam;
+}
+
+float AppGames::_stkCamTarget()
 {
     return (float)std::max(_stk_n - 1, 4);   // 开局锚 4 层高, 5 层起随塔升 (原版 camera-rise)
 }
@@ -521,8 +533,11 @@ void AppGames::_stkRedrawTower()
                               stk_py(x1, z1, 0, cam_h, 0), stk_py(x0, z1, 0, cam_h, 0)};
         stk_fill_quad((uint8_t*)_stk_canvas_buf, bw, bh, 2, pxq, pyq, stk_shade(bg, 0.72f));
 
-        // 塔身自下而上 (上层后画=正确遮挡); 粗剪枝出画布的层
-        for (int li = 0; li < _stk_n; li++) {
+        // 塔身自下而上 (上层后画=正确遮挡); 粗剪枝出画布的层。
+        // 移动块 (mv_li) 不烘进塔身: 它由 mv 小画布负责渲染, 烘进来会随相机
+        // 滑动逐帧改位置并冻结出「幽灵方块」
+        const int n_draw = (_stk_mv_li >= 0 && _stk_mv_li < _stk_n) ? _stk_mv_li : _stk_n;
+        for (int li = 0; li < n_draw; li++) {
             const float pyc = STK_CY + (_stk_x[li] + _stk_z[li]) * STK_KY +
                               (cam_h - (li + 0.5f)) * STK_KZ;
             if (pyc > bh + 220 || pyc < -220) continue;
@@ -696,6 +711,15 @@ void AppGames::_stkTickCb(lv_timer_t* t)
             return;
         }
     }
+    // 相机平滑上升 (原版 camera.position.y += speed 同款线性滑; 旧硬跳版整塔
+    // 瞬移 52px)。滑动期逐帧重绘塔身+移动块跟移; ε 收敛防浮点永动重绘
+    const float tgt = self->_stkCamTarget();
+    if (fabsf(tgt - self->_stk_cam) > 0.01f) {
+        const float step = STK_SPEED * dt;
+        const float d = tgt - self->_stk_cam;
+        self->_stk_cam = (fabsf(d) <= step) ? tgt : self->_stk_cam + (d > 0 ? step : -step);
+        self->_stkRedrawTower();
+    }
     self->_stkMvPlace(top);
 }
 
@@ -740,4 +764,5 @@ void AppGames::_stkTeardown()
     _stk_score_lbl = _stk_hint_lbl = _stk_new_btn = nullptr;
     _stk_state = 0;
     _stk_n = 0;
+    _stk_mv_li = -1;
 }
