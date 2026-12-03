@@ -411,7 +411,7 @@ void AppGames::_nullUiPtrs()
     _stk_canvas_buf = nullptr;
     _stk_mv_buf = nullptr;
     _stk_ring = nullptr;
-    _stk_score_lbl = _stk_hint_lbl = nullptr;
+    _stk_score_lbl = _stk_hint_lbl = _stk_new_btn = nullptr;
     _stk_falling.clear();
 
     _modal = _modal_card = _modal_title = _modal_body = _modal_btn1 = _modal_btn2 = nullptr;

@@ -268,6 +268,7 @@ private:
     lv_obj_t* _stk_ring = nullptr;
     lv_obj_t* _stk_score_lbl = nullptr;
     lv_obj_t* _stk_hint_lbl = nullptr;
+    lv_obj_t* _stk_new_btn = nullptr;   // 重开 (canvas 惰性创建后须 move_foreground 压回顶层)
     lv_timer_t* _stk_tick = nullptr;
 
     // ── 手势 (上拨退出; GESTURE + RELEASED 位移双轨 500ms 去重) ──

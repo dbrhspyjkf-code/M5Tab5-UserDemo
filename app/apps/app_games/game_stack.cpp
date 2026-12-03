@@ -38,8 +38,10 @@ static constexpr float STK_KZ     = 52.0f;
 static constexpr int   STK_CX     = 640;   // 塔基屏幕锚 x (画布坐标)
 static constexpr int   STK_CY     = 230;   // 塔顶锚 y (含扫动 (x+z)·KY ±78 的余量)
 static constexpr float STK_BOX    = 3.0f;  // 初始块尺寸 (格)
-static constexpr float STK_SWEEP0 = -10.0f;
-static constexpr float STK_SWEEP1 = 10.0f;
+// 扫动 ±7 (原版 ±10 是它相机视野窄; 本投影下 ±7 保证出生点整块在页面内,
+// z 对齐 ±3 时 x 向出生 px≈190/1090 仍可见)
+static constexpr float STK_SWEEP0 = -7.0f;
+static constexpr float STK_SWEEP1 = 7.0f;
 static constexpr float STK_SPEED  = 8.0f;  // 格/秒 (原版 0.008/ms)
 static constexpr float STK_PERFECT = 0.12f;
 
@@ -195,7 +197,7 @@ void AppGames::_buildStackPage()
     lv_obj_t* pg = _pages[4];
     if (!pg) return;
 
-    gmu::action_btn(pg, "重开", SCREEN_W - 24 - 120, 6, 120, 44, _stkNewCb, this);
+    _stk_new_btn = gmu::action_btn(pg, "重开", SCREEN_W - 24 - 120, 6, 120, 44, _stkNewCb, this);
     _stk_score_lbl = gmu::soft_label(pg, "", 24, 16, C_TEXT());
     if (_stk_score_lbl) lv_obj_set_style_text_font(_stk_score_lbl, gmu::zh30(), 0);
 
@@ -207,7 +209,8 @@ void AppGames::_buildStackPage()
         lv_obj_align(_stk_hint_lbl, LV_ALIGN_TOP_MID, 0, 340);
     }
 
-    // 整页按下=开始/落块 (PRESSED 比 CLICKED 时序准); 底缘 y>645 留给上拨退出
+    // 整页按下=开始/落块 (PRESSED 比 CLICKED 时序准); 底缘 y>645 留给上拨退出。
+    // 画布上也挂同一 cb (canvas 建得比页晚且不透明, 挂页挂画布双保险, 命中其一)
     lv_obj_add_flag(pg, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(pg, _stkTapCb, LV_EVENT_PRESSED, this);
 
@@ -232,7 +235,6 @@ void AppGames::_stkEnsure()
             lv_canvas_set_buffer(_stk_canvas, _stk_canvas_buf, SCREEN_W, SCREEN_H - TAB_H,
                                  LV_COLOR_FORMAT_RGB565);
             lv_obj_set_pos(_stk_canvas, 0, 0);
-            lv_obj_clear_flag(_stk_canvas, LV_OBJ_FLAG_CLICKABLE);   // 点按穿透到页面
         } else {
             free(_stk_canvas_buf);
             _stk_canvas_buf = nullptr;
@@ -247,13 +249,27 @@ void AppGames::_stkEnsure()
         if (_stk_mv_canvas) {
             lv_canvas_set_buffer(_stk_mv_canvas, _stk_mv_buf, STK_MV_W, STK_MV_H,
                                  LV_COLOR_FORMAT_ARGB8888);
-            lv_obj_clear_flag(_stk_mv_canvas, LV_OBJ_FLAG_CLICKABLE);
+            // 移动块也要能接点按 (canvas 建在页之后, 命中测试轮不到页)
+            lv_obj_add_flag(_stk_mv_canvas, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(_stk_mv_canvas, _stkTapCb, LV_EVENT_PRESSED, this);
             lv_obj_add_flag(_stk_mv_canvas, LV_OBJ_FLAG_HIDDEN);
         } else {
             free(_stk_mv_buf);
             _stk_mv_buf = nullptr;
         }
     }
+
+    // 塔身画布也可点 (同上; 画布不透明整页大, 是主要命中对象)
+    if (_stk_canvas) {
+        lv_obj_add_flag(_stk_canvas, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(_stk_canvas, _stkTapCb, LV_EVENT_PRESSED, this);
+    }
+
+    // 头件 (分数/提示/重开) 建得比 canvas 早 = 被 z 序压在不透明画布底下
+    // (stocks 图表同款坑: 标签必须建在 canvas 之后 → 这里 move_foreground 拉回顶层)
+    if (_stk_score_lbl) lv_obj_move_foreground(_stk_score_lbl);
+    if (_stk_hint_lbl) lv_obj_move_foreground(_stk_hint_lbl);
+    if (_stk_new_btn) lv_obj_move_foreground(_stk_new_btn);
 
     _stkResetIdle();
 }
@@ -334,6 +350,7 @@ void AppGames::_stkStart()
     if (_stk_hint_lbl) lv_obj_add_flag(_stk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
     _stkSpawnMoving();
     _stk_last_ms = gmu::mono_ms();
+    mclog::tagInfo(TAG, "game start (best {})", _stk_best);
 }
 
 void AppGames::_stkSpawnMoving()
@@ -405,6 +422,9 @@ void AppGames::_stkPlace()
         gm_audio::tone(260.0f + (_stk_n % 12) * 34.0f, 0.10);   // 原版音阶, 每 12 层回卷
     }
 
+    mclog::tagInfo(TAG, "place #{} delta={:.2f} overlap={:.2f}{}", _stk_score, delta,
+                   overlap, perfect ? " (perfect)" : "");
+
     _stkRedrawTower();   // 含刚切的顶层
     _stkSpawnMoving();
     _stkRefreshScore();
@@ -427,6 +447,7 @@ void AppGames::_stkMiss()
     char body[96];
     snprintf(body, sizeof(body), "叠了 %d 层 · 最佳 %d%s", _stk_score, _stk_best,
              is_best ? " · 新纪录!" : "");
+    mclog::tagInfo(TAG, "miss: score={} best={}", _stk_score, _stk_best);
     _showModal(is_best ? "新纪录!" : "塌了", body, "再来一局", "继续看看",
                [this]() { this->_stkStart(); });
 }
@@ -709,7 +730,7 @@ void AppGames::_stkTeardown()
         free(_stk_canvas_buf);
         _stk_canvas_buf = nullptr;
     }
-    _stk_score_lbl = _stk_hint_lbl = nullptr;
+    _stk_score_lbl = _stk_hint_lbl = _stk_new_btn = nullptr;
     _stk_state = 0;
     _stk_n = 0;
 }
