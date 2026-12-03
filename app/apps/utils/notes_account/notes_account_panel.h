@@ -88,7 +88,10 @@ inline const lv_font_t* sm()
 
 class NotesAccountPanel {
 public:
-    static constexpr const char* BASE = "http://8.134.111.17:8585";
+    // 2026-12-03: 8585 明文口已撤 (noteserver 域名 notes→oneapp + 安全组收敛),
+    // 改走 https 域名 443 (HAL 全部挂 esp_crt_bundle 标准 CA 束, Let's Encrypt 在束内);
+    // 家宽 SNI reset 若复发 → 回滚此行到 http://8.134.111.17:8585 + 安全组重开 8585
+    static constexpr const char* BASE = "https://oneapp.apisz.top";
 
     // ── 永不抛 JSON 取值 (noteserver "ok":1 数字坑, nlohmann .value() 会 throw
     //    → worker 无人接 = abort 蓝屏; find+类型分派, bool 认 true/1/"1"/"true")

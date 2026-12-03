@@ -959,11 +959,12 @@ void AppIdea::_renderList()
     }
 }
 
-// ── 数据操作 (V3: 直连 ZERO 想法云 noteserver — notes.apisz.top, 纯 token
-//    鉴权; 登录/注册/换账户在面板右上 ☁; 与 ZERO oneapp / 车机 car-dash
-//    共用同一账号空间, 多端一致) ─────────────────────────────────────────
-// 家宽对 apisz.top:443 SNI reset、80 被 ISP Beaver 透明代理 403, 唯非标口可达 ——
-// 走 ECS 安全组已放行的空闲口 8585 (Caddy 明文反代 127.0.0.1:8794), 纯 IP 同健康链路 8648 模式
+// ── 数据操作 (V3: 直连 ZERO 想法云 noteserver — oneapp.apisz.top (2026-12-03,
+//    原 notes.apisz.top 域名已撤; 更早曾走 8.134.111.17:8585 明文口, 已随安全组
+//    收敛撤除), 纯 token 鉴权; 登录/注册/换账户在面板右上 ☁; 与 ZERO oneapp /
+//    车机 car-dash 共用同一账号空间, 多端一致) ──────────────────────────────
+// 家宽对 apisz.top:443 的 SNI reset (2026-11-16 实测) 现已不复现 (Mac 家宽全程
+// https 直连正常); 若复发 → notes_account_panel.h BASE 回滚 8585 明文口+安全组重开
 static const char* NA_BASE = NotesAccountPanel::BASE;   // 常量已迁 notes_account_panel.h
 
 std::string AppIdea::_na_tok()
