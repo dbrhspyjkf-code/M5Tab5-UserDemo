@@ -36,7 +36,7 @@ static void _min_nb(int i, int cols, int rows, std::vector<int>& out)
 // ── 页面骨架 ──
 void AppGames::_buildMinesPage()
 {
-    lv_obj_t* pg = _pages[2];
+    lv_obj_t* pg = _pages[0];
     if (!pg) return;
 
     for (int i = 0; i < 3; i++) {
@@ -125,7 +125,7 @@ void AppGames::_minNew()
     for (int r = 0; r < _min_rows; r++) {
         for (int c = 0; c < _min_cols; c++) {
             const int i = _min_idx(r, c, _min_cols);
-            lv_obj_t* cell_obj = lv_obj_create(_pages[2]);
+            lv_obj_t* cell_obj = lv_obj_create(_pages[0]);
             if (!cell_obj) return;
             lv_obj_set_size(cell_obj, cell, cell);
             lv_obj_set_pos(cell_obj, x0 + c * (cell + gap), y0 + r * (cell + gap));

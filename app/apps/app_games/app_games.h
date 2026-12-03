@@ -1,10 +1,9 @@
 #pragma once
 /*
- * app_games — 小游戏合集 (2026-11-05; 2026-12-03 加第 5 个「堆塔」)。
+ * app_games — 小游戏合集 (2026-11-05; 2026-12-03 加「堆塔」并移除翻牌/星星,
+ * 用户要求, 5 tab 收敛 3 tab)。
  *
  * 自 car-dash 车机页小游戏移植 (纯点按/长按、零素材):
- *   翻牌  memory  — 翻两张配对, 轻松 4×3 / 标准 6×4 / 挑战 8×5, 最佳=最少步数
- *   星星  popstar — 同色消除 14×6 五色, 首点选中再点消除, n²×5 计分, 全清 +2000
  *   扫雷  mines   — 短点翻开 / 长按插旗 (全局 indev 阈值, stocks/home 设了 500ms),
  *                   首点 3×3 必安全, 最佳=最短用时
  *   数独  sudoku  — 回溯生成+挖洞唯一解 (worker), 数字键盘带剩余计数, 笔记模式,
@@ -12,12 +11,14 @@
  *   堆塔  stack   — car-dash games/stack (Three.js) 等距 2D 重绘版: 方块 x/z
  *                   交替扫动点屏落块, overlap 切块+碎块坠落, |Δ|<0.12 吸附,
  *                   最佳=最高层数 (canvas 直绘, 见 game_stack.cpp 头注)
+ * 移除: 翻牌 game_memory / 星星 game_popstar (2026-12-03, NVS gm_mem_* 与 gm_pop_*
+ * 键留 NVS 不清理)。历史实现见 git log (4ba603e 之前)。
  *
- * 5 tab 常驻同屏 (app_lottery 同款), 切 tab 不重建保局面; 结算/重开确认共用
+ * 3 tab 常驻同屏 (app_lottery 同款), 切 tab 不重建保局面; 结算/重开确认共用
  * 一个 modal。最佳成绩存 NVS (hal setConfig, gm_* 前缀, 按难度档)。
  * 上拨回工具页 (底缘 y>650 起手, lottery/stocks 同款双轨 500ms 去重 + 前台守卫;
  * 手势 alive 旗标成对铁律 b275e71)。桌面调试: TAB5_OPEN_APP=games 直开,
- * TAB5_GAMES_TAB=0..4 直落指定游戏。
+ * TAB5_GAMES_TAB=0..2 直落指定游戏。
  */
 #include <mooncake.h>
 #include <lvgl.h>
@@ -33,10 +34,6 @@
 class AppGames : public mooncake::AppAbility {
 public:
     AppGames();
-
-    // 星星棋盘尺寸 (game_popstar.cpp 文件级 helper 也要用)
-    static constexpr int POP_COLS = 14;
-    static constexpr int POP_ROWS = 6;
 
     void setCloseCallback(std::function<void()> cb) { _close_cb = std::move(cb); }
 
@@ -76,8 +73,8 @@ private:
     void _setTab(int tab);
     void _teardownTimers();   // tick/翻牌/星星动画链计时器统一清理 (失焦+关闭共用)
     lv_obj_t* _scr = nullptr;
-    lv_obj_t* _tab_btns[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-    lv_obj_t* _pages[5]    = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    lv_obj_t* _tab_btns[3] = {nullptr, nullptr, nullptr};
+    lv_obj_t* _pages[3]    = {nullptr, nullptr, nullptr};
     int _tab = 0;
     lv_timer_t* _tick = nullptr;   // 1s 计时 (扫雷/数独用时), cb 只动 UI 线程安全成员
     static void _tickCb(lv_timer_t* t);
@@ -95,62 +92,7 @@ private:
     lv_obj_t* _modal_btn2  = nullptr;
     std::function<void()> _modal_yes;
 
-    // ── tab0 翻牌 (game_memory.cpp) ──
-    struct MemLevel { const char* nm; int cols, rows; };
-    static constexpr MemLevel _MEM_LV[3] = {{"轻松", 4, 3}, {"标准", 6, 4}, {"挑战", 8, 5}};
-    static const char* _MEM_FACES[24];
-    void _buildMemoryPage();
-    void _memNew();
-    void _memRender(int i);
-    void _memRefreshStatus();
-    void _memWin();
-    static void _memClickCb(lv_event_t* e);
-    static void _memChipCb(lv_event_t* e);
-    static void _memNewCb(lv_event_t* e);
-    static void _memFlipTimerCb(lv_timer_t* t);
-    int _mem_lvl = 1;
-    int _mem_deck[40]  = {};      // 卡面图案 idx
-    int _mem_state[40] = {};      // 0 盖 / 1 翻开待判 / 2 已配对
-    int _mem_up0 = -1, _mem_up1 = -1;
-    int _mem_moves = 0, _mem_left = 0;
-    bool _mem_lock = false;
-    lv_obj_t* _mem_cards[40]  = {};
-    lv_obj_t* _mem_chips[3]   = {};
-    lv_obj_t* _mem_status     = nullptr;
-    lv_timer_t* _mem_timer    = nullptr;   // 配对判定延迟 (300ms/700ms one-shot)
-
-    // ── tab1 星星 (game_popstar.cpp) ──
-    static constexpr int POP_CLEAR_BONUS = 2000;
-    static const uint32_t _POP_COLORS[5];
-    void _buildPopPage();
-    void _popNew();
-    void _popTap(int r, int c);
-    int  _popGroup(int r0, int c0, std::vector<int>& out);   // BFS 同色组 (存 r*COLS+c)
-    void _popSelect(const std::vector<int>& g);
-    void _popDeselect();
-    void _popEliminate();
-    void _popGravity();
-    bool _popHasMoves();
-    bool _popAny();
-    void _popEnd(bool cleared);
-    void _popKillAnims();
-    void _popRefreshScore();
-    static void _popBlkCb(lv_event_t* e);
-    static void _popNewCb(lv_event_t* e);
-    static void _popStageCb1(lv_timer_t* t);   // 消除动画完 → 重力
-    static void _popStageCb2(lv_timer_t* t);   // 重力动画完 → 解锁+判结束
-    lv_obj_t* _pop_blk[POP_ROWS * POP_COLS] = {};   // nullptr=空
-    int _pop_col[POP_ROWS * POP_COLS] = {};
-    std::vector<lv_obj_t*> _pop_dying;   // 消除淡出中 (UI 逻辑持有生命周期, t1 统一删)
-    int _pop_score = 0, _pop_best = 0;
-    bool _pop_lock = false;
-    std::vector<int> _pop_sel;
-    lv_obj_t* _pop_score_lbl = nullptr;
-    lv_obj_t* _pop_pick_lbl  = nullptr;
-    lv_timer_t* _pop_t1 = nullptr;
-    lv_timer_t* _pop_t2 = nullptr;
-
-    // ── tab2 扫雷 (game_mines.cpp) ──
+    // ── tab0 扫雷 (game_mines.cpp) ──
     struct MinLevel { const char* nm; int cols, rows, mines; };
     // 格子更少更大 (2026-11-06 用户要求: 铺满全屏/格子加大), 雷密度≈25%
     static constexpr MinLevel _MIN_LV[3] = {{"轻松", 8, 4, 8}, {"标准", 12, 6, 18}, {"挑战", 14, 8, 26}};
@@ -182,7 +124,7 @@ private:
     lv_obj_t* _min_time_lbl   = nullptr;
     lv_obj_t* _min_best_lbl   = nullptr;
 
-    // ── tab3 数独 (game_sudoku.cpp) ──
+    // ── tab1 数独 (game_sudoku.cpp) ──
     struct SudLevel { const char* nm; int givens; };
     static constexpr SudLevel _SUD_LV[3] = {{"轻松", 40}, {"标准", 32}, {"挑战", 26}};
     void _buildSudokuPage();
@@ -222,7 +164,7 @@ private:
     std::atomic<bool> _sud_ready{false};
     std::atomic<bool> _sud_gen_in_flight{false};
 
-    // ── tab4 堆塔 (game_stack.cpp; 等距投影常量在同 cpp 文件级) ──
+    // ── tab2 堆塔 (game_stack.cpp; 等距投影常量在同 cpp 文件级) ──
     static constexpr int STK_MV_W      = 320;   // 移动块/碎块小 canvas (内容中心居中)
     static constexpr int STK_MV_H      = 240;
     static constexpr int STK_MAX_LAYERS = 200;

@@ -16,7 +16,7 @@
 // 移动块 320×240 ARGB 小 canvas 内容只在生成时画一次, 每 tick (30ms) 只
 // set_pos (LVGL 自行合成, 勿整幅 invalidate 1.68MB/帧); 碎块各自小 canvas
 // 动画完自删 (上限 6 个)。缓冲首次进 tab 才分配 (stocks 惰性同款)。
-// 最佳层数存 NVS gm_stack_best。桌面调试 TAB5_GAMES_TAB=4 直落本页。
+// 最佳层数存 NVS gm_stack_best。桌面调试 TAB5_GAMES_TAB=2 直落本页。
 #include "app_games.h"
 
 #include <mooncake_log.h>
@@ -198,7 +198,7 @@ static void _stk_ring_cb(void* var, int32_t v)
 // ════════════════════════════════════════════════════════════════════════════
 void AppGames::_buildStackPage()
 {
-    lv_obj_t* pg = _pages[4];
+    lv_obj_t* pg = _pages[2];
     if (!pg) return;
 
     _stk_new_btn = gmu::action_btn(pg, "重开", SCREEN_W - 24 - 120, 6, 120, 44, _stkNewCb, this);
@@ -227,14 +227,14 @@ void AppGames::_buildStackPage()
 // 首次进 tab 分配画布缓冲 + 待机预览 (stocks 图表惰性同款)
 void AppGames::_stkEnsure()
 {
-    if (_stk_canvas || !_pages[4]) return;
+    if (_stk_canvas || !_pages[2]) return;
 
     // 大块: 设备端 SPIRAM_USE_MALLOC=y, malloc 自动落 PSRAM; 勿用
     // heap_caps_malloc(MALLOC_CAP_SPIRAM) (SPIRAM_USE_CAPS_ALLOC 不进
     // malloc 会被 LVGL 拒, stocks 图表结论)
     _stk_canvas_buf = (uint16_t*)malloc((size_t)SCREEN_W * (SCREEN_H - TAB_H) * 2);
     if (_stk_canvas_buf) {
-        _stk_canvas = lv_canvas_create(_pages[4]);
+        _stk_canvas = lv_canvas_create(_pages[2]);
         if (_stk_canvas) {
             lv_canvas_set_buffer(_stk_canvas, _stk_canvas_buf, SCREEN_W, SCREEN_H - TAB_H,
                                  LV_COLOR_FORMAT_RGB565);
@@ -249,7 +249,7 @@ void AppGames::_stkEnsure()
 
     _stk_mv_buf = (uint32_t*)malloc((size_t)STK_MV_W * STK_MV_H * 4);
     if (_stk_mv_buf) {
-        _stk_mv_canvas = lv_canvas_create(_pages[4]);
+        _stk_mv_canvas = lv_canvas_create(_pages[2]);
         if (_stk_mv_canvas) {
             lv_canvas_set_buffer(_stk_mv_canvas, _stk_mv_buf, STK_MV_W, STK_MV_H,
                                  LV_COLOR_FORMAT_ARGB8888);
@@ -554,7 +554,7 @@ void AppGames::_stkRedrawTower()
 // ════════════════════════════════════════════════════════════════════════════
 void AppGames::_stkOverhang(int li, float cx, float cz, float w, float d)
 {
-    if (!_pages[4]) return;
+    if (!_pages[2]) return;
     if (_stk_falling.size() >= 6) {   // 上限 6: 最老强制回收 (内存护栏)
         lv_obj_t* old = _stk_falling.front();
         _stk_falling.erase(_stk_falling.begin());
@@ -566,7 +566,7 @@ void AppGames::_stkOverhang(int li, float cx, float cz, float w, float d)
 
     uint32_t* buf = (uint32_t*)malloc((size_t)STK_MV_W * STK_MV_H * 4);
     if (!buf) return;
-    lv_obj_t* c = lv_canvas_create(_pages[4]);
+    lv_obj_t* c = lv_canvas_create(_pages[2]);
     if (!c) {
         free(buf);
         return;
@@ -635,8 +635,8 @@ void AppGames::_stkRingAt(int li)
         lv_obj_delete(_stk_ring);
         _stk_ring = nullptr;
     }
-    if (!_pages[4] || li < 0 || li >= _stk_n) return;
-    lv_obj_t* r = lv_obj_create(_pages[4]);
+    if (!_pages[2] || li < 0 || li >= _stk_n) return;
+    lv_obj_t* r = lv_obj_create(_pages[2]);
     if (!r) return;
     const float cam_h = _stkCamH();
     const float px = STK_CX + (_stk_x[li] - _stk_z[li]) * STK_KX;
@@ -683,7 +683,7 @@ void AppGames::_stkTickCb(lv_timer_t* t)
 {
     auto* self = static_cast<AppGames*>(lv_timer_get_user_data(t));
     if (!self || !self->_scr) return;
-    if (self->_tab != 4) {
+    if (self->_tab != 2) {
         self->_stk_last_ms = gmu::mono_ms();   // 离台挂起, 回台无大跳
         return;
     }

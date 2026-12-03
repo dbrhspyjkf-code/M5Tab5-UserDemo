@@ -95,7 +95,7 @@ static void _sudMakePuzzle(uint8_t* puz, uint8_t* sol, int givens, uint32_t (*rn
 // ── 页面骨架 ──
 void AppGames::_buildSudokuPage()
 {
-    lv_obj_t* pg = _pages[3];
+    lv_obj_t* pg = _pages[1];
     if (!pg) return;
 
     // 布局 (2026-11-06 用户要求: 格子加大 + 难度/重开挪到数字键盘上面):

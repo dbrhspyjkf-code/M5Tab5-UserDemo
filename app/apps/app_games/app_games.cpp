@@ -8,7 +8,6 @@
 #include <algorithm>
 
 #include "gmu.h"
-#include "gm_audio.h"
 
 static const char* TAG = "games";
 
@@ -42,12 +41,12 @@ void AppGames::onOpen()
     _tick = lv_timer_create(_tickCb, 1000, this);
     _stk_tick = lv_timer_create(_stkTickCb, 30, this);   // 堆塔扫动 (cb 内自守卫 tab)
 
-    // 桌面调试: TAB5_GAMES_TAB=0..4 直落指定游戏 (SDL 合成点击不可靠, 同
+    // 桌面调试: TAB5_GAMES_TAB=0..2 直落指定游戏 (SDL 合成点击不可靠, 同
     // TAB5_LOTTERY_TAB 惯例)
 #ifdef PLATFORM_BUILD_DESKTOP
     if (const char* t = getenv("TAB5_GAMES_TAB")) {
         int tab = atoi(t);
-        if (tab >= 0 && tab <= 4) _setTab(tab);
+        if (tab >= 0 && tab <= 2) _setTab(tab);
     }
 #endif
 }
@@ -60,7 +59,6 @@ void AppGames::onRunning()
         mclog::tagInfo(TAG, "lost foreground, tearing down screen");
         _removeSwipeGesture();
         _teardownTimers();
-        _popKillAnims();
         _stkTeardown();   // 堆塔画布缓冲/碎块动画回收 (异步删屏前先摘)
         lv_obj_t* scr = _scr;
         _nullUiPtrs();
@@ -97,9 +95,9 @@ void AppGames::_buildUi()
     _scr = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(_scr, lv_color_hex(C_BG()), 0);
 
-    // 顶部 tab 栏: 5 个 CHECKABLE 按钮 (lottery 3 tab 同款; 5×180 + 4×65 边距 40)
-    const char* names[5] = {"翻牌", "星星", "扫雷", "数独", "堆塔"};
-    for (int i = 0; i < 5; i++) {
+    // 顶部 tab 栏: 3 个 CHECKABLE 按钮 (lottery 3 tab 同款; 3×180 + 2×65 边距 40)
+    const char* names[3] = {"扫雷", "数独", "堆塔"};
+    for (int i = 0; i < 3; i++) {
         lv_obj_t* btn = gmu::chip_btn(_scr, names[i], 40 + i * 245, 8, 180, 48,
                                       C_ACC(),
                                       [](lv_event_t* e) {
@@ -112,8 +110,8 @@ void AppGames::_buildUi()
         _tab_btns[i] = btn;
     }
 
-    // 5 个全宽页面容器 (y=64 起), 常驻不销毁 — 切 tab 保局面
-    for (int i = 0; i < 5; i++) {
+    // 3 个全宽页面容器 (y=64 起), 常驻不销毁 — 切 tab 保局面
+    for (int i = 0; i < 3; i++) {
         lv_obj_t* pg = lv_obj_create(_scr);
         if (!pg) return;   // coredump 实锤: LVGL 低内存返回 NULL 不可解引用
         lv_obj_set_size(pg, SCREEN_W, SCREEN_H - TAB_H);
@@ -125,8 +123,6 @@ void AppGames::_buildUi()
         _pages[i] = pg;
     }
 
-    _buildMemoryPage();
-    _buildPopPage();
     _buildMinesPage();
     _buildSudokuPage();
     _buildStackPage();
@@ -137,8 +133,8 @@ void AppGames::_buildUi()
 void AppGames::_setTab(int tab)
 {
     _tab = tab;
-    if (tab < 0 || tab > 4 || !_pages[tab]) return;
-    for (int i = 0; i < 5; i++) {
+    if (tab < 0 || tab > 2 || !_pages[tab]) return;
+    for (int i = 0; i < 3; i++) {
         if (_tab_btns[i]) {
             if (i == tab) lv_obj_add_state(_tab_btns[i], LV_STATE_CHECKED);
             else lv_obj_remove_state(_tab_btns[i], LV_STATE_CHECKED);
@@ -146,7 +142,7 @@ void AppGames::_setTab(int tab)
         if (_pages[i]) lv_obj_add_flag(_pages[i], LV_OBJ_FLAG_HIDDEN);
     }
     if (_pages[tab]) lv_obj_clear_flag(_pages[tab], LV_OBJ_FLAG_HIDDEN);
-    if (tab == 4) {
+    if (tab == 2) {
         _stkEnsure();        // 首次进页惰性建画布
         _stkRedrawTower();   // 进页重绘 (主题切换同步; 无缓冲时自守卫)
     }
@@ -159,14 +155,14 @@ void AppGames::_tickCb(lv_timer_t* t)
     char buf[16];
 
     // 扫雷用时 (只在扫雷 tab 前台 + 已开局未结束 + 无 modal 时走秒)
-    if (self->_tab == 2 && self->_min_started && !self->_min_over && !self->_modalOpen() &&
+    if (self->_tab == 0 && self->_min_started && !self->_min_over && !self->_modalOpen() &&
         self->_min_time_lbl) {
         self->_min_sec++;
         snprintf(buf, sizeof(buf), "%d:%02d", self->_min_sec / 60, self->_min_sec % 60);
         lv_label_set_text(self->_min_time_lbl, buf);
     }
     // 数独用时
-    if (self->_tab == 3 && self->_sud_started && !self->_sud_over && !self->_modalOpen() &&
+    if (self->_tab == 1 && self->_sud_started && !self->_sud_over && !self->_modalOpen() &&
         self->_sud_time_lbl) {
         self->_sud_sec++;
         snprintf(buf, sizeof(buf), "%d:%02d", self->_sud_sec / 60, self->_sud_sec % 60);
@@ -178,9 +174,6 @@ void AppGames::_teardownTimers()
 {
     if (_tick) { lv_timer_del(_tick); _tick = nullptr; }
     if (_stk_tick) { lv_timer_del(_stk_tick); _stk_tick = nullptr; }
-    if (_mem_timer) { lv_timer_del(_mem_timer); _mem_timer = nullptr; }
-    if (_pop_t1) { lv_timer_del(_pop_t1); _pop_t1 = nullptr; }
-    if (_pop_t2) { lv_timer_del(_pop_t2); _pop_t2 = nullptr; }
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -388,13 +381,6 @@ void AppGames::_nullUiPtrs()
     for (auto& b : _tab_btns) b = nullptr;
     for (auto& p : _pages) p = nullptr;
 
-    _mem_status = nullptr;
-    for (auto& c : _mem_chips) c = nullptr;
-    for (auto& c : _mem_cards) c = nullptr;
-
-    _pop_score_lbl = _pop_pick_lbl = nullptr;
-    _pop_dying.clear();   // 对象随屏销毁, 只清引用
-
     for (auto& c : _min_chips) c = nullptr;
     _min_left_lbl = _min_time_lbl = _min_best_lbl = nullptr;
     for (auto& c : _min_cells) c = nullptr;
@@ -422,7 +408,6 @@ void AppGames::_destroyUi()
 {
     _removeSwipeGesture();
     _teardownTimers();
-    _popKillAnims();
     _stkTeardown();
     _modal_yes = nullptr;
     lv_obj_t* scr = _scr;
