@@ -131,8 +131,12 @@ static void stk_fill_quad(uint8_t* buf, int bw, int bh, int bpp,
             uint16_t* row = (uint16_t*)buf + (size_t)y * bw;
             for (int x = ix0; x <= ix1; x++) row[x] = c16;
         } else {
+            // ARGB8888 必须补满 alpha 字节: stk_layer_rgb 是 0x00RRGGBB, alpha=0
+            // = 全透明 (真机严格按 alpha 混合, 移动块/碎块会整个隐形; 模拟器
+            // 渲染宽松看不出来)。面外像素 memset 0 保持透明。
             uint32_t* row = (uint32_t*)buf + (size_t)y * bw;
-            for (int x = ix0; x <= ix1; x++) row[x] = argb;
+            const uint32_t px_argb = argb | 0xFF000000u;
+            for (int x = ix0; x <= ix1; x++) row[x] = px_argb;
         }
     }
 }
@@ -373,6 +377,9 @@ void AppGames::_stkSpawnMoving()
     if (_stk_mv_canvas) {
         lv_obj_clear_flag(_stk_mv_canvas, LV_OBJ_FLAG_HIDDEN);
         _stkMvPlace(li);
+        int ox = 0, oy = 0;
+        _stkMvLayout(li, ox, oy);
+        mclog::tagInfo(TAG, "mv spawn li={} axis={} ox={} oy={}", li, _stk_dir[li], ox, oy);
     }
 }
 
