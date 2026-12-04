@@ -591,9 +591,10 @@ void AppGames::_stkRedrawTower()
 // ════════════════════════════════════════════════════════════════════════════
 //  碎块坠落 / perfect 圈
 // ════════════════════════════════════════════════════════════════════════════
-// ── 碎块落面检测 (oneapp stack.py _land 同款): 这一步 (底面 y0−0.5 → y−0.5)
-// 跨过下方塔层顶面 / 已停碎块顶面, 且两轴重叠 ≥ LAND_MIN = 搭着 → 就地停住
-// 叠在上面; 取跨过的最高那个面。只擦个边 = 没搭着继续掉。
+// ── 碎块落面检测 (oneapp stack.py _land 同款 + 重心支撑规则): 这一步
+// (底面 y0−0.5 → y−0.5) 跨过下方塔层顶面 / 已停碎块顶面, 且两轴重叠 ≥
+// LAND_MIN、碎块重心落在支撑面范围内 = 搭着 → 就地停住叠在上面; 取跨过
+// 的最高那个面。只擦个边 / 悬空超出支撑太多 = 翻倒, 继续掉。
 bool AppGames::_stkLand(StkPiece& p, float y0)
 {
     const float b0 = y0 - 0.5f, b1 = p.y - 0.5f;   // 步前/步后底面高度
@@ -602,7 +603,11 @@ bool AppGames::_stkLand(StkPiece& p, float y0)
     auto hit = [&](float cx, float cw, float cz, float cd, float top) {
         if (top > b0 + 1e-9f || top <= b1 + 1e-9f) return false;   // 这步没跨过该面
         if (std::min(x1, cx + cw / 2) - std::max(x0, cx - cw / 2) < STK_LAND_MIN) return false;
-        return std::min(z1, cz + cd / 2) - std::max(z0, cz - cd / 2) >= STK_LAND_MIN;
+        if (std::min(z1, cz + cd / 2) - std::max(z0, cz - cd / 2) < STK_LAND_MIN) return false;
+        // 重心必须落在支撑面范围内: 悬空超出支撑太多会翻倒 → 不算搭着, 继续掉
+        // (用户规则 2026-12-04; 刚体在支撑面上的翻倒判据=重心投影出界)
+        if (p.x < cx - cw / 2 || p.x > cx + cw / 2) return false;
+        return p.z >= cz - cd / 2 && p.z <= cz + cd / 2;
     };
     float best = 0;
     bool found = false;
