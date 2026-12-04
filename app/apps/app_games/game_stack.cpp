@@ -282,6 +282,7 @@ void AppGames::_stkResetIdle()
     _stk_score = 0;
     _stk_cam = 4.0f;
     _stk_mv_li = -1;
+    _stk_pieces.clear();   // 清上一局碎块 (停驻的画回场景=残留旧塔)
     if (_stk_hint_lbl) lv_obj_clear_flag(_stk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
     if (_stk_mv_canvas) lv_obj_add_flag(_stk_mv_canvas, LV_OBJ_FLAG_HIDDEN);
     _stkRefreshScore();
