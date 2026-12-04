@@ -176,9 +176,6 @@ private:
     void _stkPlace();            // 落块: overlap 切块+碎块+下一块
     void _stkMiss();             // 全悬空/扫出界: 整块坠落+结算 modal
     void _stkSpawnMoving();      // 追加移动块 (方向交替, 从 -10 出发)
-    void _stkOverhang(int li, float cx, float cz, float w, float d);   // 碎块坠落动画
-    static void _stkFallDoneCb(lv_anim_t* a);   // ready_cb 须类静态 (访问私有成员)
-    void _stkFallDone(lv_obj_t* c);
     void _stkRingAt(int li);     // perfect 扩散圈
     static void _stkRingDoneCb(lv_anim_t* a);
     void _stkRingDone(lv_obj_t* r);
@@ -211,8 +208,19 @@ private:
     uint16_t* _stk_canvas_buf = nullptr;
     lv_obj_t* _stk_mv_canvas = nullptr;    // 移动块 320×240 ARGB
     uint32_t* _stk_mv_buf = nullptr;
-    std::vector<lv_obj_t*> _stk_falling;   // 坠落中碎块 canvas (user_data=缓冲)
+    // 碎块世界对象 (oneapp stack.py 同款): 重力下落, 落到塔层/已停碎块顶面
+    // (两轴重叠≥0.12) 就 rest 停驻叠在上面; sg=+1 塔前/−1 塔背 (渲染遮挡用)
+    struct StkPiece {
+        float x, y, z;        // y=中心高
+        float w, d;
+        int li;               // 层号 (取色)
+        float sg;             // +1 按晚了(塔前) / -1 按早了(塔背)
+        bool rest;
+        float vy;
+    };
+    std::vector<StkPiece> _stk_pieces;
     lv_obj_t* _stk_ring = nullptr;
+    bool _stkLand(StkPiece& p, float y0);   // 碎块落面检测 (落到塔层/已停碎块顶面=停)
     lv_obj_t* _stk_score_lbl = nullptr;
     lv_obj_t* _stk_hint_lbl = nullptr;
     lv_obj_t* _stk_new_btn = nullptr;   // 重开 (canvas 惰性创建后须 move_foreground 压回顶层)

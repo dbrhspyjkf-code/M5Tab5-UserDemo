@@ -398,7 +398,7 @@ void AppGames::_nullUiPtrs()
     _stk_mv_buf = nullptr;
     _stk_ring = nullptr;
     _stk_score_lbl = _stk_hint_lbl = _stk_new_btn = nullptr;
-    _stk_falling.clear();
+    _stk_pieces.clear();   // 碎块世界对象随局清 (对象本身在塔身画布, 无 lv 对象)
 
     _modal = _modal_card = _modal_title = _modal_body = _modal_btn1 = _modal_btn2 = nullptr;
     _modal_yes = nullptr;

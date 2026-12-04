@@ -3,8 +3,9 @@
 // 原版 Three.js 正交 3D + Cannon.js 物理 + Tween 特效; 移植=等距 2D canvas 直绘:
 // 相机 (3,3,3) 真等轴投影 px=(x−z)·KX, py=(x+z)·KY+(cam_h−y)·KZ, 每块画顶/右
 // (+x)/左(+z) 三个面 (凸四边形扫描线填充), 明暗 1.0/0.76/0.54 (原版 Lambert
-// ambient 0.6+平行光近似); Cannon 碎块 → 小 canvas 直落+淡出 lv_anim (popstar
-// 同款, 拆屏前 _stkKillAnims 防悬垂)。
+// ambient 0.6+平行光近似); Cannon 碎块 → 世界对象 (重力下落 + 落面检测,
+// oneapp stack.py 同款: 落到塔层/已停碎块顶面就地停驻叠在上面; 画家算法
+// 遮挡 — sg<0 背面碎块先画被塔盖住, sg>0 前面碎块塔后按 y 升序画)。
 //
 // 玩法 (原版忠实): 方块沿 x/z 交替从 -10 扫到 +10 (8 格/秒, 扫出界=miss),
 // 点屏幕落块; overlap 切块, 悬空部分生成碎块掉落; |Δ|<0.12 吸附=perfect
@@ -14,7 +15,7 @@
 // 渲染分工 (设备性能): 塔身大 canvas 1280×656 RGB565 (1.68MB, malloc 自动落
 // PSRAM — stocks 图表同款勿用 heap_caps SPIRAM cap) 只在落块/开局/进 tab 重绘;
 // 移动块 320×240 ARGB 小 canvas 内容只在生成时画一次, 每 tick (30ms) 只
-// set_pos (LVGL 自行合成, 勿整幅 invalidate 1.68MB/帧); 碎块各自小 canvas
+// set_pos (LVGL 自行合成, 勿整幅 invalidate 1.68MB/帧); 碎块画进塔身画布
 // 动画完自删 (上限 6 个)。缓冲首次进 tab 才分配 (stocks 惰性同款)。
 // 最佳层数存 NVS gm_stack_best。桌面调试 TAB5_GAMES_TAB=2 直落本页。
 #include "app_games.h"
@@ -44,6 +45,8 @@ static constexpr float STK_SWEEP0 = -7.0f;
 static constexpr float STK_SWEEP1 = 7.0f;
 static constexpr float STK_SPEED  = 8.0f;  // 格/秒 (原版 0.008/ms)
 static constexpr float STK_PERFECT = 0.12f;
+static constexpr float STK_GRAV    = 26.0f;  // 碎块重力 格/s² (oneapp 同款, 原版 cannon)
+static constexpr float STK_LAND_MIN = 0.12f; // 碎块落上塔层的最小两轴重叠, 再小=没搭着
 
 // 投影 (cam_h=相机锚定层高; ox/oy=canvas 原点的屏幕偏移, 大画布传 0)
 static inline float stk_px(float x, float z, int ox)
@@ -174,16 +177,6 @@ static void stk_draw_box(uint8_t* buf, int bw, int bh, int bpp,
 }
 
 // ── 动画回调 (静态, var=对象) ──
-static void _stk_fall_y_cb(void* var, int32_t v)
-{
-    lv_obj_t* o = (lv_obj_t*)var;
-    if (o) lv_obj_set_y(o, v);
-}
-static void _stk_fall_opa_cb(void* var, int32_t v)
-{
-    lv_obj_t* o = (lv_obj_t*)var;
-    if (o) lv_obj_set_style_opa(o, (lv_opa_t)v, 0);
-}
 static void _stk_ring_cb(void* var, int32_t v)
 {
     lv_obj_t* r = (lv_obj_t*)var;
@@ -415,15 +408,17 @@ void AppGames::_stkPlace()
         _stk_z[top] -= delta / 2;
     }
 
-    // 悬空部分 → 碎块坠落 (原版 overhang)
+    // 悬空部分 → 碎块 (世界对象, 重力下落; 下方有塔层/已停碎块托着就地停住
+    // 叠在上面, 见 _stkLand)。sg: 按晚了 +1 在塔前, 按早了 -1 在塔背 (渲染让塔盖住)
     const float osz = fabsf(delta);
     if (osz > 0.02f) {
         const float shift = (overlap / 2 + osz / 2) * (delta > 0 ? 1.0f : -1.0f);
-        float ocx = _stk_x[top], ocz = _stk_z[top];
-        float ow = _stk_w[top], od = _stk_d[top];
-        if (axis == 0) { ocx += shift; ow = osz; }
-        else           { ocz += shift; od = osz; }
-        _stkOverhang(top, ocx, ocz, ow, od);
+        float pcx = _stk_x[top], pcz = _stk_z[top], pw = _stk_w[top], pd = _stk_d[top];
+        if (axis == 0) { pcx += shift; pw = osz; }
+        else           { pcz += shift; pd = osz; }
+        if (_stk_pieces.size() < 40)
+            _stk_pieces.push_back({pcx, (float)top + 0.5f, pcz, pw, pd, top,
+                                   delta > 0 ? 1.0f : -1.0f, false, 0.0f});
     }
 
     _stk_score++;
@@ -448,7 +443,16 @@ void AppGames::_stkMiss()
     _stk_state = 2;
     gm_audio::tone(180.0f, 0.3);
     const int top = _stk_n - 1;
-    if (top >= 0) _stkOverhang(top, _stk_x[top], _stk_z[top], _stk_w[top], _stk_d[top]);
+    if (top >= 1) {
+        // 整块变碎块坠落 (sg 按滑过方向: 滑过塔顶=塔前, 放太早=塔背)
+        const int axis = _stk_dir[top];
+        const float cur = axis ? _stk_z[top] : _stk_x[top];
+        const float ref = axis ? _stk_z[top - 1] : _stk_x[top - 1];
+        if (_stk_pieces.size() < 40)
+            _stk_pieces.push_back({_stk_x[top], (float)top + 0.5f, _stk_z[top],
+                                   _stk_w[top], _stk_d[top], top,
+                                   cur >= ref ? 1.0f : -1.0f, false, 0.0f});
+    }
     _stk_mv_li = -1;
     _stk_n--;   // 失败块整体坠落, 从堆栈摘除 (原版 scene.remove 同款)
     if (_stk_mv_canvas) lv_obj_add_flag(_stk_mv_canvas, LV_OBJ_FLAG_HIDDEN);
@@ -522,16 +526,31 @@ void AppGames::_stkRedrawTower()
         for (int x = 0; x < bw; x++) row[x] = bg16;
     }
 
-    if (_stk_n > 0) {
+    // 碎块绘制 (等距画家算法, oneapp _stack_scene 同款):
+    //   还在掉的背面碎块 (sg<0) 先画 → 塔盖住它们; 停在塔层上的背面碎块跟着
+    //   踩着的那层后面画 (被上层遮挡); 前面碎块 (sg>0) 塔后按 y 升序画 (碎块叠碎块)
+    auto draw_piece = [&](const StkPiece& p) {
+        const float pyc = STK_CY + (p.x + p.z) * STK_KY + (cam_h - p.y) * STK_KZ;
+        if (pyc > bh + 220 || pyc < -220) return;   // 粗剪枝
+        stk_draw_box((uint8_t*)_stk_canvas_buf, bw, bh, 2, cam_h, 0, 0,
+                     p.x, p.z, p.w, p.d, p.y - 0.5f, p.y + 0.5f, stk_layer_rgb(p.li));
+    };
+
+    if (_stk_n > 0 || !_stk_pieces.empty()) {
         // 地面投影: 底块足迹外扩 0.45 格, 底色暗化 (原版无, 视觉落地用)
-        const float e = 0.45f;
-        const float x0 = _stk_x[0] - _stk_w[0] / 2 - e, x1 = _stk_x[0] + _stk_w[0] / 2 + e;
-        const float z0 = _stk_z[0] - _stk_d[0] / 2 - e, z1 = _stk_z[0] + _stk_d[0] / 2 + e;
-        const float pxq[4] = {stk_px(x0, z0, 0), stk_px(x1, z0, 0),
-                              stk_px(x1, z1, 0), stk_px(x0, z1, 0)};
-        const float pyq[4] = {stk_py(x0, z0, 0, cam_h, 0), stk_py(x1, z0, 0, cam_h, 0),
-                              stk_py(x1, z1, 0, cam_h, 0), stk_py(x0, z1, 0, cam_h, 0)};
-        stk_fill_quad((uint8_t*)_stk_canvas_buf, bw, bh, 2, pxq, pyq, stk_shade(bg, 0.72f));
+        if (_stk_n > 0) {
+            const float e = 0.45f;
+            const float x0 = _stk_x[0] - _stk_w[0] / 2 - e, x1 = _stk_x[0] + _stk_w[0] / 2 + e;
+            const float z0 = _stk_z[0] - _stk_d[0] / 2 - e, z1 = _stk_z[0] + _stk_d[0] / 2 + e;
+            const float pxq[4] = {stk_px(x0, z0, 0), stk_px(x1, z0, 0),
+                                  stk_px(x1, z1, 0), stk_px(x0, z1, 0)};
+            const float pyq[4] = {stk_py(x0, z0, 0, cam_h, 0), stk_py(x1, z0, 0, cam_h, 0),
+                                  stk_py(x1, z1, 0, cam_h, 0), stk_py(x0, z1, 0, cam_h, 0)};
+            stk_fill_quad((uint8_t*)_stk_canvas_buf, bw, bh, 2, pxq, pyq, stk_shade(bg, 0.72f));
+        }
+
+        for (const auto& p : _stk_pieces)
+            if (p.sg < 0 && !p.rest) draw_piece(p);
 
         // 塔身自下而上 (上层后画=正确遮挡); 粗剪枝出画布的层。
         // 移动块 (mv_li) 不烘进塔身: 它由 mv 小画布负责渲染, 烘进来会随相机
@@ -544,7 +563,26 @@ void AppGames::_stkRedrawTower()
             stk_draw_box((uint8_t*)_stk_canvas_buf, bw, bh, 2, cam_h, 0, 0,
                          _stk_x[li], _stk_z[li], _stk_w[li], _stk_d[li],
                          (float)li, (float)li + 1, stk_layer_rgb(li));
+            // 停在第 li 层顶面上的背面碎块 (底面=li+1 → key=round(y−1.5)=li):
+            // 画完踩着的那层再画, 仍会被更上面的塔层遮挡
+            for (const auto& p : _stk_pieces) {
+                if (p.rest && p.sg < 0 && (int)lroundf(p.y - 1.5f) == li) draw_piece(p);
+            }
         }
+        for (const auto& p : _stk_pieces) {   // 支撑层已滚出视野的背面停驻碎块
+            if (p.rest && p.sg < 0) {
+                const int k = (int)lroundf(p.y - 1.5f);
+                if (k < 0 || k >= n_draw) draw_piece(p);
+            }
+        }
+        // 前面碎块: 低的先画 (碎块叠碎块)
+        StkPiece* front[48];
+        int nf = 0;
+        for (auto& p : _stk_pieces)
+            if (p.sg >= 0 && nf < 48) front[nf++] = &p;
+        std::stable_sort(front, front + nf,
+                         [](const StkPiece* a, const StkPiece* b) { return a->y < b->y; });
+        for (int k = 0; k < nf; k++) draw_piece(*front[k]);
     }
     lv_obj_invalidate(_stk_canvas);
 }
@@ -552,80 +590,39 @@ void AppGames::_stkRedrawTower()
 // ════════════════════════════════════════════════════════════════════════════
 //  碎块坠落 / perfect 圈
 // ════════════════════════════════════════════════════════════════════════════
-void AppGames::_stkOverhang(int li, float cx, float cz, float w, float d)
+// ── 碎块落面检测 (oneapp stack.py _land 同款): 这一步 (底面 y0−0.5 → y−0.5)
+// 跨过下方塔层顶面 / 已停碎块顶面, 且两轴重叠 ≥ LAND_MIN = 搭着 → 就地停住
+// 叠在上面; 取跨过的最高那个面。只擦个边 = 没搭着继续掉。
+bool AppGames::_stkLand(StkPiece& p, float y0)
 {
-    if (!_pages[2]) return;
-    if (_stk_falling.size() >= 6) {   // 上限 6: 最老强制回收 (内存护栏)
-        lv_obj_t* old = _stk_falling.front();
-        _stk_falling.erase(_stk_falling.begin());
-        lv_anim_delete(old, nullptr);
-        free(lv_obj_get_user_data(old));
-        lv_obj_delete(old);
-    }
-    if (!_stk_canvas) return;   // 画布没建成功就不演动画
-
-    uint32_t* buf = (uint32_t*)malloc((size_t)STK_MV_W * STK_MV_H * 4);
-    if (!buf) return;
-    lv_obj_t* c = lv_canvas_create(_pages[2]);
-    if (!c) {
-        free(buf);
-        return;
-    }
-    lv_canvas_set_buffer(c, buf, STK_MV_W, STK_MV_H, LV_COLOR_FORMAT_ARGB8888);
-    lv_obj_clear_flag(c, LV_OBJ_FLAG_CLICKABLE);
-    memset(buf, 0, (size_t)STK_MV_W * STK_MV_H * 4);
-
-    // 内容以块中心为 canvas 中心 (与移动块同机制)
-    const float cam_h = _stkCamH();
-    const int ox = (int)lroundf(STK_CX + (cx - cz) * STK_KX) - STK_MV_W / 2;
-    const int oy = (int)lroundf(STK_CY + (cx + cz) * STK_KY + (cam_h - (li + 0.5f)) * STK_KZ) -
-                   STK_MV_H / 2;
-    stk_draw_box((uint8_t*)buf, STK_MV_W, STK_MV_H, 4, cam_h, ox, oy,
-                 cx, cz, w, d, (float)li, (float)li + 1, stk_layer_rgb(li));
-    lv_obj_set_pos(c, ox, oy);
-    lv_obj_set_user_data(c, buf);
-    _stk_falling.push_back(c);
-
-    // 直落 (ease-in 重力感) + 后半程淡出; 落完自删
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, c);
-    lv_anim_set_exec_cb(&a, _stk_fall_y_cb);
-    lv_anim_set_values(&a, oy, oy + 1000);
-    lv_anim_set_time(&a, 1300);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
-    lv_anim_set_user_data(&a, this);
-    lv_anim_set_ready_cb(&a, _stkFallDoneCb);
-    lv_anim_start(&a);
-
-    lv_anim_t b;
-    lv_anim_init(&b);
-    lv_anim_set_var(&b, c);
-    lv_anim_set_exec_cb(&b, _stk_fall_opa_cb);
-    lv_anim_set_values(&b, LV_OPA_COVER, 0);
-    lv_anim_set_time(&b, 600);
-    lv_anim_set_delay(&b, 700);
-    lv_anim_start(&b);
-}
-
-void AppGames::_stkFallDoneCb(lv_anim_t* a)
-{
-    auto* self = static_cast<AppGames*>(lv_anim_get_user_data(a));
-    lv_obj_t* c = (lv_obj_t*)a->var;
-    if (self && c) self->_stkFallDone(c);
-}
-
-void AppGames::_stkFallDone(lv_obj_t* c)
-{
-    for (auto it = _stk_falling.begin(); it != _stk_falling.end(); ++it) {
-        if (*it == c) {
-            _stk_falling.erase(it);
-            break;
+    const float b0 = y0 - 0.5f, b1 = p.y - 0.5f;   // 步前/步后底面高度
+    const float x0 = p.x - p.w / 2, x1 = p.x + p.w / 2;
+    const float z0 = p.z - p.d / 2, z1 = p.z + p.d / 2;
+    auto hit = [&](float cx, float cw, float cz, float cd, float top) {
+        if (top > b0 + 1e-9f || top <= b1 + 1e-9f) return false;   // 这步没跨过该面
+        if (std::min(x1, cx + cw / 2) - std::max(x0, cx - cw / 2) < STK_LAND_MIN) return false;
+        return std::min(z1, cz + cd / 2) - std::max(z0, cz - cd / 2) >= STK_LAND_MIN;
+    };
+    float best = 0;
+    bool found = false;
+    const int i0 = std::max(0, (int)b1 - 2), i1 = std::min(_stk_n, (int)b0 + 2);
+    for (int i = i0; i < i1; i++) {   // 升序扫: 后命中=更高的面
+        if (hit(_stk_x[i], _stk_w[i], _stk_z[i], _stk_d[i], (float)i + 1)) {
+            best = (float)i + 1;
+            found = true;
         }
     }
-    lv_anim_delete(c, nullptr);
-    free(lv_obj_get_user_data(c));
-    lv_obj_delete(c);
+    for (auto& q : _stk_pieces) {
+        if (&q != &p && q.rest && hit(q.x, q.w, q.z, q.d, q.y + 0.5f)) {
+            best = std::max(best, q.y + 0.5f);
+            found = true;
+        }
+    }
+    if (!found) return false;
+    p.y = best + 0.5f;
+    p.vy = 0;
+    p.rest = true;
+    return true;
 }
 
 void AppGames::_stkRingAt(int li)
@@ -687,40 +684,65 @@ void AppGames::_stkTickCb(lv_timer_t* t)
         self->_stk_last_ms = gmu::mono_ms();   // 离台挂起, 回台无大跳
         return;
     }
-    if (self->_stk_state != 1 || self->_modalOpen()) {
-        self->_stk_last_ms = gmu::mono_ms();
-        return;
-    }
     const int64_t now = gmu::mono_ms();
     float dt = (now - self->_stk_last_ms) / 1000.0f;
     self->_stk_last_ms = now;
     if (dt <= 0) return;
     if (dt > 0.12f) dt = 0.12f;   // 防卡顿大跳穿帮
+
+    // 碎块物理 (进行中/结束态都跑 — oneapp 结束后先看方块掉下去; 落到塔层/
+    // 已停碎块顶面就地停驻叠在上面, 出视野才丢)。有碎块在动 → 每帧重绘塔身
+    bool falling = false;
+    const int bh = SCREEN_H - TAB_H;
+    for (size_t k = 0; k < self->_stk_pieces.size();) {
+        StkPiece& p = self->_stk_pieces[k];
+        const float pyc = STK_CY + (p.x + p.z) * STK_KY + (self->_stk_cam - p.y) * STK_KZ;
+        if (pyc > bh + 320) {   // 掉出/滚出画布下方 → 丢弃
+            self->_stk_pieces.erase(self->_stk_pieces.begin() + k);
+            falling = true;     // 场景少了一块, 重绘
+            continue;
+        }
+        if (p.rest) {
+            ++k;
+            continue;
+        }
+        falling = true;
+        const float y0 = p.y;
+        p.vy -= STK_GRAV * dt;
+        p.y += p.vy * dt;
+        self->_stkLand(p, y0);
+        ++k;
+    }
+
     const int top = self->_stk_n - 1;
-    if (top < 1) return;
-    if (self->_stk_dir[top] == 0) {
-        self->_stk_x[top] += STK_SPEED * dt;
-        if (self->_stk_x[top] > STK_SWEEP1) {
-            self->_stkMiss();
-            return;
+    if (self->_stk_state == 1 && !self->_modalOpen() && top >= 1) {
+        if (self->_stk_dir[top] == 0) {
+            self->_stk_x[top] += STK_SPEED * dt;
+            if (self->_stk_x[top] > STK_SWEEP1) {
+                self->_stkMiss();       // 整块变碎块 (n 已摘除, state=2)
+                self->_stkRedrawTower();
+                return;                 // top 已过期, 不再挪 mv
+            }
+        } else {
+            self->_stk_z[top] += STK_SPEED * dt;
+            if (self->_stk_z[top] > STK_SWEEP1) {
+                self->_stkMiss();
+                self->_stkRedrawTower();
+                return;
+            }
         }
-    } else {
-        self->_stk_z[top] += STK_SPEED * dt;
-        if (self->_stk_z[top] > STK_SWEEP1) {
-            self->_stkMiss();
-            return;
+        // 相机平滑上升 (原版 camera.position.y += speed 同款线性滑; 旧硬跳版整塔
+        // 瞬移 52px)。滑动期逐帧重绘塔身+移动块跟移; ε 收敛防浮点永动重绘
+        const float tgt = self->_stkCamTarget();
+        if (fabsf(tgt - self->_stk_cam) > 0.01f) {
+            const float step = STK_SPEED * dt;
+            const float d = tgt - self->_stk_cam;
+            self->_stk_cam = (fabsf(d) <= step) ? tgt : self->_stk_cam + (d > 0 ? step : -step);
+            falling = true;
         }
+        if (top >= 1) self->_stkMvPlace(top);
     }
-    // 相机平滑上升 (原版 camera.position.y += speed 同款线性滑; 旧硬跳版整塔
-    // 瞬移 52px)。滑动期逐帧重绘塔身+移动块跟移; ε 收敛防浮点永动重绘
-    const float tgt = self->_stkCamTarget();
-    if (fabsf(tgt - self->_stk_cam) > 0.01f) {
-        const float step = STK_SPEED * dt;
-        const float d = tgt - self->_stk_cam;
-        self->_stk_cam = (fabsf(d) <= step) ? tgt : self->_stk_cam + (d > 0 ? step : -step);
-        self->_stkRedrawTower();
-    }
-    self->_stkMvPlace(top);
+    if (falling) self->_stkRedrawTower();
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -728,13 +750,6 @@ void AppGames::_stkTickCb(lv_timer_t* t)
 // ════════════════════════════════════════════════════════════════════════════
 void AppGames::_stkKillAnims()
 {
-    for (lv_obj_t* c : _stk_falling) {
-        if (!c) continue;
-        lv_anim_delete(c, nullptr);
-        free(lv_obj_get_user_data(c));
-        lv_obj_delete(c);
-    }
-    _stk_falling.clear();
     if (_stk_ring) {
         lv_anim_delete(_stk_ring, nullptr);
         lv_obj_delete(_stk_ring);
@@ -765,4 +780,5 @@ void AppGames::_stkTeardown()
     _stk_state = 0;
     _stk_n = 0;
     _stk_mv_li = -1;
+    _stk_pieces.clear();
 }
