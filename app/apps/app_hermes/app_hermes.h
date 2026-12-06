@@ -4,7 +4,8 @@
  * 的 hermes-gadget 移植并适配 Tab5 1280×720 触屏)。
  *
  * 链路:
- *   Tab5 ──ws(s)://192.168.1.200:8765/gadget──▶ OrangePi hermes gateway (gadget 插件)
+ *   Tab5 ──wss://www.apisz.top/gadget──▶ ECS Caddy → frp → OrangePi hermes gateway (gadget 插件)
+ *   (2026-12-06 定版统一链, 家里也一样; LAN 直连 ws://Pi:8765/gadget 仍可在设置页手配)
  *   - 握手: hello → challenge → auth (首次传 32B key, 后续 HMAC-SHA256) → welcome
  *   - 语音上行: xiaozhi_set_input_tap 订阅 16kHz mono PCM16 (录音期暂停小智唤醒词)
  *              → 40ms 二进制帧 (channel 0x01) 直发 OrangePi STT

@@ -36,7 +36,18 @@
 
 static const char* TAG = "hermes";
 
-static constexpr const char* kDefaultServer = "ws://192.168.1.200:8765/gadget";
+// GADGET_ACCESS_TOKEN 编译期兜底 (secrets.h 本地 gitignored, 同 app_stocks 约定;
+// NVS hermes_tok 优先)。2026-12-06 起 hub 门禁必查, 缺 token = hello 被拒 bad_token。
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+#ifndef HERMES_GADGET_TOKEN
+#define HERMES_GADGET_TOKEN ""
+#endif
+
+// 2026-12-06 定版: 统一走 wss://www.apisz.top/gadget (ECS Caddy TLS → frp → Pi 8765),
+// 家里也一样免随网络切换 (对齐 CardputerZero czconfig)。
+static constexpr const char* kDefaultServer = "wss://www.apisz.top/gadget";
 static constexpr const char* kDefaultName   = "Tab5";
 static constexpr const char* kFirmwareVer   = "1.0.0";
 static constexpr size_t      kMicRingSize   = 64 * 1024;    // 2s @ 16kHz mono PCM16
@@ -510,16 +521,19 @@ void AppHermes::_ensureDeviceKey(bool force_regen)
 void AppHermes::_loadConfig()
 {
     _ensureDeviceKey(false);
-    std::string default_srv = kDefaultServer;
-    // 若用户配过 svc_host (默认 192.168.1.200), 首次未配 hermes_srv 时跟随它
-    std::string svc_host = GetHAL()->getConfig("svc_host", "");
-    if (!svc_host.empty()) {
-        default_srv = "ws://" + svc_host + ":8765/gadget";
-    }
-    _server_url   = _normalizeServerUrl(GetHAL()->getConfig("hermes_srv", default_srv));
+    // 12-06 前的旧默认 (LAN 直连) 不再跟随: 统一走定版公网链
+    std::string saved_srv = GetHAL()->getConfig("hermes_srv", "");
+    if (saved_srv == "ws://192.168.1.200:8765/gadget") saved_srv.clear();
+    _server_url   = _normalizeServerUrl(saved_srv);
     _device_name  = GetHAL()->getConfig("hermes_name", kDefaultName);
     if (_device_name.empty()) _device_name = kDefaultName;
     _access_token = GetHAL()->getConfig("hermes_tok", "");
+    // NVS 没有令牌时回填编译期默认 (secrets.h), 串口只报长度不报值
+    if (_access_token.empty() && HERMES_GADGET_TOKEN[0] != '\0') {
+        _access_token = HERMES_GADGET_TOKEN;
+        GetHAL()->setConfig("hermes_tok", _access_token);
+        mclog::tagInfo(TAG, "access token seeded from secrets.h ({}B)", _access_token.size());
+    }
     _profile      = GetHAL()->getConfig("hermes_prof", "");
     _tap_mode     = (GetHAL()->getConfig("hermes_tmode", "hold") == "tap");
 }
@@ -3473,9 +3487,9 @@ void AppHermes::_openSettingsModal()
         return ta;
     };
 
-    _set_srv_ta  = mk_row(64,  "服务器地址", _server_url, "ws://192.168.1.200:8765/gadget", false);
+    _set_srv_ta  = mk_row(64,  "服务器地址", _server_url, "wss://www.apisz.top/gadget", false);
     _set_name_ta = mk_row(140, "设备名称",   _device_name, "Tab5", false);
-    _set_tok_ta  = mk_row(216, "访问令牌",   _access_token, "可选 (GADGET_ACCESS_TOKEN)", true);
+    _set_tok_ta  = mk_row(216, "访问令牌",   _access_token, "已内置 (secrets.h), 清空保存会自动回填", true);
 
     // 说话模式切换行
     lv_obj_t* ml = lv_label_create(_modal_card);
