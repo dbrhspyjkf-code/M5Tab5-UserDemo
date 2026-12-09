@@ -97,6 +97,14 @@ static void* ph_buf_alloc()
     return b;
 }
 
+// 照片 scrim 尺寸 (2026-12-09 加天气行): 基础两行 320x96, 事项/天气行各加
+// 44 高; 出现任一右对齐固定宽行时宽放到 480 (432 标签 + 左右 24 边距)。
+static void scrim_dims(bool has_ag, bool has_wx, int& w, int& h)
+{
+    w = (has_ag || has_wx) ? 480 : 320;
+    h = 96 + 44 * (has_ag ? 1 : 0) + 44 * (has_wx ? 1 : 0);
+}
+
 // 下载第 idx 张照片 → 已填好 dsc 的缓冲; 失败返回 nullptr。
 // 设备: esp_http_client 直读 + 32KB/2ms 节流 (SDIO RX 缓冲需喘息, app_player
 // 640px 封面实锤); 桌面: hal httpGet 一步到位。
@@ -302,8 +310,9 @@ void AppIdleScreen::_show()
 
     // 右下角时间/日期叠加 (2026-10-29 用户要求): 半透明黑圆角底衬保证任何
     // 照片上都可读; 标签不可点, 触摸始终落到 overlay 关闭。
-    // 有提醒/行程时 scrim 加高一行显事件 (2026-11-01), 初值按已知数据定,
-    // 避免 _applyAgenda 首个 tick 又跳变一次。
+    // 有提醒/行程时 scrim 加高一行显事件 (2026-11-01); 再加天气行
+    // (2026-12-09)。初值按已知数据定, 避免 _applyAgenda/_applyWx 首个
+    // tick 又跳变一次。
     std::string ag0;
 #ifdef PLATFORM_BUILD_DESKTOP
     // 桌面调试 (同 TAB5_IDLE_MS 模式): 注入假事件文本, 免等真有提醒
@@ -313,8 +322,13 @@ void AppIdleScreen::_show()
     }
 #endif
     { std::lock_guard<std::mutex> lk(_agm); ag0 = _ag_txt; }
+    std::string wtemp0, wcond0;
+    if (_home) _home->getWeather(wtemp0, wcond0);
+    bool wx0 = !wtemp0.empty() || !wcond0.empty();
+    int sw, sh;
+    scrim_dims(!ag0.empty(), wx0, sw, sh);
     _ph_scrim = lv_obj_create(_overlay);
-    lv_obj_set_size(_ph_scrim, ag0.empty() ? 320 : 480, ag0.empty() ? 96 : 140);
+    lv_obj_set_size(_ph_scrim, sw, sh);
     lv_obj_align(_ph_scrim, LV_ALIGN_BOTTOM_RIGHT, -28, -28);
     lv_obj_set_style_bg_color(_ph_scrim, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(_ph_scrim, LV_OPA_40, 0);
@@ -351,6 +365,22 @@ void AppIdleScreen::_show()
     lv_obj_align(_ph_ag_lbl, LV_ALIGN_TOP_RIGHT, -24, 96);
     lv_obj_clear_flag(_ph_ag_lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(_ph_ag_lbl, ag0.c_str());
+
+    // 行4 (2026-12-09): 天气 "晴  23°C" (文案与时钟回退模式一致), 固定宽
+    // 右对齐; 事项行在场时顺延到 y140, 无则顶到 y96 (行位随内容塌缩)。
+    _ph_wx_lbl = lv_label_create(_ph_scrim);
+    lv_obj_set_style_text_font(_ph_wx_lbl, zh_font_lg(), 0);
+    lv_obj_set_style_text_color(_ph_wx_lbl, lv_color_hex(0xC6D6E6), 0);
+    lv_obj_set_width(_ph_wx_lbl, 432);
+    lv_label_set_long_mode(_ph_wx_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(_ph_wx_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(_ph_wx_lbl, LV_ALIGN_TOP_RIGHT, -24, ag0.empty() ? 96 : 140);
+    lv_obj_clear_flag(_ph_wx_lbl, LV_OBJ_FLAG_CLICKABLE);
+    if (wx0) {
+        char wbuf[64];
+        snprintf(wbuf, sizeof(wbuf), "%s  %s", wcond0.c_str(), wtemp0.c_str());
+        lv_label_set_text(_ph_wx_lbl, wbuf);
+    }
 
     _ph_clock_ms = 0;
     _updatePhotoClock();
@@ -408,7 +438,7 @@ void AppIdleScreen::_fetchAgenda()
 }
 
 // LVGL 线程: 文本有变才重绘 (label 新建时初值非空也能对上); 照片 scrim
-// 尺寸随有无事件在 两行 320x96 ↔ 三行 480x140 间切换。
+// 尺寸随 (有无事项, 有无天气) 重排 (_updateScrimLayout)。
 void AppIdleScreen::_applyAgenda()
 {
     std::string txt;
@@ -417,13 +447,46 @@ void AppIdleScreen::_applyAgenda()
         const char* cur = lv_label_get_text(_ph_ag_lbl);
         if (txt != (cur ? cur : "")) {
             lv_label_set_text(_ph_ag_lbl, txt.c_str());
-            lv_obj_set_size(_ph_scrim, txt.empty() ? 320 : 480,
-                            txt.empty() ? 96 : 140);
+            _updateScrimLayout();
         }
     }
     if (_ag_lbl) {
         const char* cur = lv_label_get_text(_ag_lbl);
         if (txt != (cur ? cur : "")) lv_label_set_text(_ag_lbl, txt.c_str());
+    }
+}
+
+// scrim 尺寸 + 天气行 y: 任一右下角行文本变化后调用, 按 (有无事项, 有无
+// 天气) 重排 —— 事项行固定 y96, 天气行在其下 y140、无事项则顶到 y96。
+void AppIdleScreen::_updateScrimLayout()
+{
+    if (!_ph_scrim) return;
+    bool has_ag = false, has_wx = false;
+    if (_ph_ag_lbl) { const char* t = lv_label_get_text(_ph_ag_lbl); has_ag = t && t[0]; }
+    if (_ph_wx_lbl) { const char* t = lv_label_get_text(_ph_wx_lbl); has_wx = t && t[0]; }
+    int w, h;
+    scrim_dims(has_ag, has_wx, w, h);
+    lv_obj_set_size(_ph_scrim, w, h);
+    if (_ph_wx_lbl)
+        lv_obj_align(_ph_wx_lbl, LV_ALIGN_TOP_RIGHT, -24, has_ag ? 140 : 96);
+}
+
+// LVGL 线程: AppHome 缓存有变才重绘 (每秒一次的拷贝开销与 agenda 同级)。
+void AppIdleScreen::_applyWx()
+{
+    if (!_ph_wx_lbl) return;
+    std::string temp, cond;
+    if (_home) _home->getWeather(temp, cond);
+    std::string txt;
+    if (!temp.empty() || !cond.empty()) {
+        char wbuf[64];
+        snprintf(wbuf, sizeof(wbuf), "%s  %s", cond.c_str(), temp.c_str());
+        txt = wbuf;
+    }
+    const char* cur = lv_label_get_text(_ph_wx_lbl);
+    if (txt != (cur ? cur : "")) {
+        lv_label_set_text(_ph_wx_lbl, txt.c_str());
+        _updateScrimLayout();
     }
 }
 
@@ -474,6 +537,7 @@ void AppIdleScreen::_updatePhotoClock()
 
     _agendaTick(now);
     _applyAgenda();
+    _applyWx();
 
     time_t t = time(nullptr);
     struct tm lt = {};
@@ -543,6 +607,7 @@ void AppIdleScreen::_buildClockContent()
     if (_ph_scrim) {                        // 右下角叠加一并退场
         lv_obj_delete(_ph_scrim);
         _ph_scrim = _ph_time_lbl = _ph_week_lbl = _ph_ag_lbl = nullptr;
+        _ph_wx_lbl = nullptr;
     }
     _group = lv_obj_create(_overlay);
     lv_obj_set_size(_group, GROUP_W, GROUP_H);
@@ -591,7 +656,7 @@ void AppIdleScreen::_hide()
     _overlay = _group = _time_lbl = _date_lbl = _weather_lbl = nullptr;
     _photo_img = nullptr;
     _ph_scrim = _ph_time_lbl = _ph_week_lbl = nullptr;
-    _ph_ag_lbl = _ag_lbl = nullptr;
+    _ph_ag_lbl = _ph_wx_lbl = _ag_lbl = nullptr;
     // 照片缓冲与在途下载: 会话代递增让 worker 自弃, 已发布的就地释放
     {
         std::lock_guard<std::mutex> lk(_pm);

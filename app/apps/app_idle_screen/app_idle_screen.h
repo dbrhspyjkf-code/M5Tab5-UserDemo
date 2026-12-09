@@ -67,9 +67,16 @@ private:
     // hermes /agenda → {ok, next:{text}} — text 自带时间前缀 ("提醒 20:30
     // 取快递" / "明天 09:00 开会"), next=null(今日无事项)则不显示该行。
     // worker 写 _ag_txt (mutex), LVGL 线程 1s tick 里 _applyAgenda 消费,
-    // scrim 尺寸随有无事件切换 (两行 320x96 ↔ 三行 480x140)。
+    // scrim 尺寸随 (有无事项, 有无天气) 四态切换 (320x96 ~ 480x184)。
     void _fetchAgenda();
     void _applyAgenda();
+
+    // ── 天气行 (2026-12-09 用户要求: 屏保右下角加天气) ──
+    // 直读 AppHome 15min 轮询缓存 (时钟回退模式同款 getWeather), 不另起
+    // HTTP; 文案 "晴  23°C" 与时钟模式一致。无数据(开机首拉未回)时整行
+    // 隐藏, 到手后 1s tick 里 _applyWx 自动补显并重排 scrim。
+    void _applyWx();
+    void _updateScrimLayout();   // scrim 尺寸/天气行 y 随两行有无重排
     void _agendaTick(uint32_t now)          // 到 AGENDA_MS 周期续拉 (时钟 tick 里调)
     {
         if (now - _ag_fetch_ms >= AGENDA_MS) {
@@ -79,6 +86,7 @@ private:
     }
     static constexpr uint32_t AGENDA_MS = 5 * 60 * 1000;  // 刷新间隔
     lv_obj_t* _ph_ag_lbl = nullptr;   // 照片 scrim 行3: 农历下, 右对齐
+    lv_obj_t* _ph_wx_lbl = nullptr;   // 照片 scrim 行4: 天气 (事项下, 右对齐)
     lv_obj_t* _ag_lbl    = nullptr;   // 时钟模式行4: 天气下, 居中
     std::string _ag_txt;              // worker 发布的最新文本 (""=无)
     std::mutex  _agm;
