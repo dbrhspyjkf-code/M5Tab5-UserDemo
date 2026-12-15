@@ -62,6 +62,8 @@ static bool _is_slow_hermes_url(const std::string& url)
 static int _http_get_timeout_ms(const std::string& url)
 {
     if (url.find(":8766/yt/prepare/") != std::string::npos) return 100000;
+    // /yt/subs: yt-dlp :ytsubs 多页续拉 (服务端 30s 上限+开销), 30s 慢档会假超时
+    if (url.find(":8766/yt/subs") != std::string::npos) return 45000;
     return _is_slow_hermes_url(url) ? 30000 : 10000;
 }
 

@@ -135,7 +135,8 @@ void AppYt::onOpen()
             _buildRows();
             if (_status_lbl) {
                 char b[48];
-                snprintf(b, sizeof(b), "%d 个结果", (int)n_items);
+                snprintf(b, sizeof(b), _source_subs ? "订阅 · %d 条" : "%d 个结果",
+                         (int)n_items);
                 lv_label_set_text(_status_lbl, b);
             }
         }
@@ -354,6 +355,65 @@ void AppYt::_searchAsync(const std::string& q)
             std::lock_guard<std::mutex> lk(_mu);
             _items = std::move(items);
             _search_err = err;
+            _source_subs = false;
+        }
+        _search_in_flight.store(false);
+        _search_ready.store(true);
+    }, 16 * 1024);
+}
+
+// 订阅 feed (2026-12-15, oneapp 同款): /yt/subs 走 Pi cookies 登录态, 复用
+// 搜索管线 (worker → _search_ready → _applySearch); 服务端缓存 5min, 冷拉 10-30s。
+// cookies 缺失/失效由服务端显式报错, 文案逐一分发。
+void AppYt::_subsAsync()
+{
+    bool expected = false;
+    if (!_search_in_flight.compare_exchange_strong(expected, true)) return;
+    if (_status_lbl) lv_label_set_text(_status_lbl, "拉取订阅中… (首次约 10-30s)");
+    auto alive = _alive;
+    GetHAL()->tryRunDetached([this, alive]() {
+        auto* hal = GetHAL();
+        std::string base = "http://" + hal->getConfig("svc_host", "192.168.1.200") + ":8766";
+        auto resp = hal->httpGet(base + "/yt/subs");
+        std::vector<YtItem> items;
+        std::string err;
+        if (!alive || !*alive) {
+            _search_in_flight.store(false);
+            return;
+        }
+        if (resp.status != 200 || resp.body.empty()) {
+            err = resp.status == 0 ? "连不上服务器, 稍后再试"
+                                   : "订阅拉取失败 (" + std::to_string(resp.status) + ")";
+        } else {
+            try {
+                auto j = PsramJson::parse(resp.body);
+                if (!j.value("ok", false)) {
+                    const std::string e = j.value("error", std::string());
+                    err = e == "no_cookies"        ? "Pi 端未配置 YouTube 登录态"
+                          : e == "cookies_expired" ? "YouTube 登录态已失效, 请重新导出 cookies"
+                          : e == "subs_empty"      ? "暂无订阅内容"
+                                                   : "订阅拉取失败, 稍候重试";
+                } else {
+                    for (const auto& it : j["items"]) {
+                        YtItem d;
+                        d.id = it.value("id", std::string());
+                        d.t = it.value("t", std::string());
+                        d.c = it.value("c", std::string());
+                        d.d = it.value("d", 0);
+                        if (!d.id.empty()) items.push_back(std::move(d));
+                        if ((int)items.size() >= 30) break;
+                    }
+                    if (items.empty()) err = "暂无订阅内容";
+                }
+            } catch (const std::exception& e) {
+                err = std::string("解析失败: ") + e.what();
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(_mu);
+            _items = std::move(items);
+            _search_err = err;
+            _source_subs = true;
         }
         _search_in_flight.store(false);
         _search_ready.store(true);
@@ -366,10 +426,12 @@ void AppYt::_applySearch()
     std::vector<YtItem> items;
     std::string err;
     std::string q_snapshot;
+    bool subs = false;
     {
         std::lock_guard<std::mutex> lk(_mu);
         items = _items;
         err = _search_err;
+        subs = _source_subs;
     }
 
     _thumb_gen.fetch_add(1);   // 在途缩略图 worker 作废
@@ -395,7 +457,8 @@ void AppYt::_applySearch()
                 lv_label_set_text(_status_lbl, err.c_str());
             } else {
                 char b[48];
-                snprintf(b, sizeof(b), "%d 个结果", (int)items.size());
+                if (subs) snprintf(b, sizeof(b), "订阅 · %d 条", (int)items.size());
+                else      snprintf(b, sizeof(b), "%d 个结果", (int)items.size());
                 lv_label_set_text(_status_lbl, b);
             }
             lv_obj_set_style_text_color(_status_lbl, lv_color_hex(C_DIM()), 0);
@@ -408,8 +471,8 @@ void AppYt::_applySearch()
     for (void* b : old_bufs) rgb565::release(b);   // 引用已断 (卡片已删/封面换占位)
     if (!err.empty() || items.empty()) return;
 
-    // 搜到结果 → 记历史 (NVS 写 ~ms 级)
-    if (!q_snapshot.empty()) _histAdd(q_snapshot);
+    // 搜到结果 → 记历史 (NVS 写 ~ms 级); 订阅来源不进历史
+    if (!subs && !q_snapshot.empty()) _histAdd(q_snapshot);
     _fetchThumbs();
 }
 
@@ -425,7 +488,7 @@ void AppYt::_fetchThumbs()
     auto gen = _thumb_gen.fetch_add(1) + 1;
     auto alive = _alive;
     GetHAL()->tryRunDetached([this, alive, gen, items]() {
-        for (size_t i = 0; i < items.size() && i < 20; i++) {
+        for (size_t i = 0; i < items.size() && i < 30; i++) {
             if (!alive || !*alive || gen != _thumb_gen.load()) break;
             void* buf = rgb565::alloc(THUMB_W, THUMB_H);
             if (!buf) break;
@@ -856,10 +919,11 @@ void AppYt::_buildHomeView()
     lv_obj_set_style_pad_all(_home_view, 0, 0);
     lv_obj_clear_flag(_home_view, LV_OBJ_FLAG_SCROLLABLE);
 
-    // 搜索行: textarea (占位 596) + 语音 (170, 与搜索同尺寸) + 搜索 (170) + 输出 chip
+    // 搜索行: textarea (480) + 语音 (170) + 搜索 (170) + 订阅 (150) + 输出 chip
+    // (2026-12-15 加「订阅」入口, textarea 596→480 让位)
     _ta = lv_textarea_create(_home_view);
     if (_ta) {
-        lv_obj_set_size(_ta, 596, 56);
+        lv_obj_set_size(_ta, 480, 56);
         lv_obj_set_pos(_ta, 24, 12);
         lv_obj_set_style_text_font(_ta, gmu::zh20(), 0);
         lv_obj_set_style_text_color(_ta, lv_color_hex(C_TEXT()), 0);
@@ -878,7 +942,7 @@ void AppYt::_buildHomeView()
             static_cast<AppYt*>(lv_event_get_user_data(e))->_showKeyboard();
         }, LV_EVENT_CLICKED, this);
     }
-    gmu::action_btn(_home_view, "语音", 632, 12, 170, 56, [](lv_event_t* e) {
+    gmu::action_btn(_home_view, "语音", 516, 12, 170, 56, [](lv_event_t* e) {
         auto* self = static_cast<AppYt*>(lv_event_get_user_data(e));
         if (!self || !self->_scr) return;
         self->_voice_retry = 0;
@@ -910,19 +974,22 @@ void AppYt::_buildHomeView()
             }
         });
     }, this, gmu::zh30());
-    gmu::action_btn(_home_view, "搜索", 814, 12, 170, 56, [](lv_event_t* e) {
+    gmu::action_btn(_home_view, "搜索", 698, 12, 170, 56, [](lv_event_t* e) {
         auto* self = static_cast<AppYt*>(lv_event_get_user_data(e));
         if (self && self->_ta) {
             std::string q = lv_textarea_get_text(self->_ta);
             if (!q.empty()) self->_searchAsync(q);
         }
     }, this, gmu::zh30());
+    gmu::action_btn(_home_view, "订阅", 880, 12, 150, 56, [](lv_event_t* e) {
+        static_cast<AppYt*>(lv_event_get_user_data(e))->_subsAsync();
+    }, this, gmu::zh30());
 
     // 输出选择 chip (播放页同款控件, 点击弹三选弹窗)
     _out_chip_home = lv_button_create(_home_view);
     if (_out_chip_home) {
         lv_obj_set_size(_out_chip_home, 214, 56);
-        lv_obj_set_pos(_out_chip_home, 1004, 12);
+        lv_obj_set_pos(_out_chip_home, 1042, 12);
         lv_obj_set_style_bg_color(_out_chip_home, lv_color_hex(0x2A2C30), 0);
         lv_obj_set_style_radius(_out_chip_home, 14, 0);
         lv_obj_clear_flag(_out_chip_home, LV_OBJ_FLAG_SCROLLABLE);

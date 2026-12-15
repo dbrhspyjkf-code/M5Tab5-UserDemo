@@ -5,6 +5,7 @@
  * car-dash 车机页油管面板的 Tab5 设备版: 数据链路同一份 Pi 中继
  * (hermes :8766 的 /yt/ 系端点), 但 P4 无 H.264/AAC 解码器 → **音频播放**:
  *   /yt/search?q=                       搜索 (yt-dlp 中继, 服务端缓存 10min)
+ *   /yt/subs                            订阅 feed (cookies 登录态, 服务端缓存 5min)
  *   /yt/thumb/<id>.rgb565[?w=640&h=360] 列表缩略图 / 播放页大封面 (服务端转好零解码)
  *   /yt/pcm/<id>                        本机: 16k mono s16le (收音机同款消费链)
  *   外放 (客厅 Sonos / 起居室 HomePod; 收音机同款 relay → Music Assistant):
@@ -71,10 +72,12 @@ private:
 
     // ── 搜索数据 (worker 写 / UI 读, _mu 保护; worker 绝不碰 LVGL) ──
     void _searchAsync(const std::string& q);
+    void _subsAsync();                // 订阅 feed (/yt/subs, oneapp 同款, 复用搜索管线)
     void _applySearch();
     std::mutex _mu;
     std::vector<YtItem> _items;
     std::string _search_err;
+    bool _source_subs = false;        // 当前列表来源: 搜索=false / 订阅=true (_mu 保护)
     std::atomic<bool> _search_ready{false};
     std::atomic<bool> _search_in_flight{false};
     std::atomic<uint32_t> _thumb_gen{0};          // 新结果作废在途缩略图 worker
