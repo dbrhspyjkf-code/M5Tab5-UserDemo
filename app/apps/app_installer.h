@@ -390,8 +390,15 @@ inline void on_install_apps()
     home->addCandidate("lottery", "双色球", lo_id);
     home->addCandidate("gallery", "图 库", ga_id);
     home->addCandidate("ssh", "SSH", sh_id);
+    home->addCandidate("xiaozhi", "小 智", xz_id);
 #ifndef PLATFORM_BUILD_WEB
     home->addCandidate("lora", "LoRa", lc_id);
+    home->addCandidate("games", "游 戏", gm_id);
+    home->addCandidate("youtube", "油 管", yt_id);
+    home->addCandidate("schedule", "日 程", sc_id);
+    home->addCandidate("hermes", "Hermes", hm_id);
+    home->addCandidate("reachy", "Reachy", re_id);
+    home->addCandidate("rfid", "RFID", rf_id);
 #endif
 #ifdef PLATFORM_BUILD_DESKTOP
     // 桌面调试: TAB5_OPEN_CALENDAR=1 启动即打开万年历; TAB5_OPEN_SSH=1 打开 SSH 表单
