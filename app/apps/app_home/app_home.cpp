@@ -168,8 +168,8 @@ void AppHome::_rebuildDock()
     if (n <= 0) return;
     _btn_data.reserve(n);
     static constexpr int BTN_H      = 76;
-    static constexpr int BTN_GAP    = 30;
-    static constexpr int SIDE_PAD   = 12;   // = 卡间距 (2026-10-27 用户: 四边只留行距)
+    static constexpr int BTN_GAP    = 14;   // 30→14 (2026-12-15 用户: 按钮加宽,
+    static constexpr int SIDE_PAD   = 8;    // 12→8; 满 8 个时 145px 四字名不裁「居」)
     static constexpr int BOTTOM_PAD = 12;
 
     const int avail_w = 1280 - 2 * SIDE_PAD - (n - 1) * BTN_GAP;
