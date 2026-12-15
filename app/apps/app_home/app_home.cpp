@@ -89,9 +89,126 @@ AppHome::AppHome()
     setAppInfo().name = "AppHome";
 }
 
-void AppHome::addApp(const std::string& name, int app_id)
+void AppHome::addApp(const std::string& key, const std::string& name, int app_id)
 {
-    _apps.push_back({name, app_id});
+    _cands.push_back({key, name, app_id});
+}
+
+void AppHome::addCandidate(const std::string& key, const std::string& name, int app_id)
+{
+    _cands.push_back({key, name, app_id});
+}
+
+// ── 主页 Dock 配置 (NVS home_dock = JSON key 数组; oneapp cardputer
+// settings.json cfg["apps"] 的 dock 槽位模型同款语义) ────────────────────────
+namespace {
+// 缺省 Dock 序 (= installer addApp 缺省注册序; NVS 损坏/为空时回它)
+const char* const kDockDefault[] = {"ha", "news", "stocks", "radio",
+                                    "player", "idea", "tools"};
+constexpr const char* kDockNvsKey = "home_dock";   // NVS key ≤15 字符
+}  // namespace
+
+const AppHome::AppEntry* AppHome::_dockFind(const std::string& key) const
+{
+    for (const auto& c : _cands)
+        if (c.key == key) return &c;
+    return nullptr;
+}
+
+void AppHome::_loadDockCfg()
+{
+    const std::string raw = GetHAL()->getConfig(kDockNvsKey, "");
+    std::vector<std::string> out;
+    if (!raw.empty()) {
+        try {
+            auto j = PsramJson::parse(raw, nullptr, false);
+            if (!j.is_discarded() && j.is_array())
+                for (const auto& it : j)
+                    if (it.is_string()) out.push_back(it.get<std::string>());
+        } catch (...) {}
+    }
+    if (out.empty()) {   // 首次/损坏 → 缺省序
+        for (const char* k : kDockDefault) out.push_back(k);
+    }
+    // 净化: 只留已知候选, 去重; tools 恒末位恒显示 (oneapp 末槽锁死同款)
+    std::vector<std::string> clean;
+    for (const auto& k : out) {
+        if (!_dockFind(k) || k == "tools") continue;
+        bool dup = false;
+        for (const auto& x : clean)
+            if (x == k) { dup = true; break; }
+        if (!dup) clean.push_back(k);
+    }
+    if ((int)clean.size() > DOCK_MAX - 1) clean.resize(DOCK_MAX - 1);
+    clean.push_back("tools");
+    _dock_order = std::move(clean);
+}
+
+void AppHome::_saveDockCfg()
+{
+    std::string raw = "[";
+    for (size_t i = 0; i < _dock_order.size(); i++) {
+        if (i) raw += ',';
+        raw += '"' + _dock_order[i] + '"';
+    }
+    raw += ']';
+    GetHAL()->setConfig(kDockNvsKey, raw);
+}
+
+// 按 _dock_order 重建底部 Dock 按钮 (只删按钮不动屏/弹窗 — 设置·App Tab
+// 改完即时生效). 布局参数与首版一致: 单行贴底, 均宽 + 30 间距.
+void AppHome::_rebuildDock()
+{
+    for (lv_obj_t* b : _dock_btns)
+        if (b) lv_obj_delete(b);
+    _dock_btns.clear();
+    _btn_data.clear();
+
+    const int n = (int)_dock_order.size();
+    if (n <= 0) return;
+    _btn_data.reserve(n);
+    static constexpr int BTN_H      = 76;
+    static constexpr int BTN_GAP    = 30;
+    static constexpr int SIDE_PAD   = 12;   // = 卡间距 (2026-10-27 用户: 四边只留行距)
+    static constexpr int BOTTOM_PAD = 12;
+
+    const int avail_w = 1280 - 2 * SIDE_PAD - (n - 1) * BTN_GAP;
+    const int btn_w   = avail_w / n;
+    const int total_w = n * btn_w + (n - 1) * BTN_GAP;
+    const int start_x = (1280 - total_w) / 2;
+    const int y       = 720 - BTN_H - BOTTOM_PAD;
+
+    for (int i = 0; i < n; i++) {
+        const AppEntry* e = _dockFind(_dock_order[i]);
+        if (!e) continue;
+        _btn_data.push_back({this, e->app_id});
+        BtnData& bd = _btn_data.back();
+
+        lv_obj_t* btn = lv_obj_create(_scr);
+        lv_obj_set_size(btn, btn_w, BTN_H);
+        lv_obj_set_pos(btn, start_x + i * (btn_w + BTN_GAP), y);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().card[3]), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().press), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(btn, 20, 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_color(btn, lv_color_hex(theme::cur().border), 0);
+        lv_obj_set_style_border_opa(btn, LV_OPA_70, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+
+        lv_obj_t* lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, e->name.c_str());
+        lv_obj_set_align(lbl, LV_ALIGN_CENTER);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(theme::cur().text_hi), 0);  // 随主题(浅色主题深字)
+        lv_obj_set_style_text_font(lbl, zh_font_md(), 0);  // 24px×1.25=30px 视觉
+        lv_obj_set_style_transform_scale(lbl, 320, 0);   // ≈1.25x: 按钮文字再大一点 (用户指定)
+        lv_obj_set_style_text_opa(lbl, LV_OPA_COVER, 0);
+
+        lv_obj_add_event_cb(btn, _btn_event_cb, LV_EVENT_CLICKED, &bd);
+        _dock_btns.push_back(btn);
+    }
 }
 
 void AppHome::restoreScreen()
@@ -139,50 +256,10 @@ void AppHome::onOpen()
             lv_indev_set_long_press_time(inv, 500);
 
     _btn_data.clear();
-    _btn_data.reserve(_apps.size());
 
-    // Buttons laid out in a single row along the bottom of the screen.
-    const int n = (int)_apps.size();
-    static constexpr int BTN_H      = 76;
-    static constexpr int BTN_GAP    = 30;
-    static constexpr int SIDE_PAD   = 12;   // = 卡间距 (2026-10-27 用户: 四边只留行距)
-    static constexpr int BOTTOM_PAD = 12;
-
-    int avail_w = 1280 - 2 * SIDE_PAD - (n - 1) * BTN_GAP;
-    int btn_w   = n > 0 ? avail_w / n : avail_w;
-    int total_w = n * btn_w + (n - 1) * BTN_GAP;
-    int start_x = (1280 - total_w) / 2;
-    int y       = 720 - BTN_H - BOTTOM_PAD;
-
-    for (int i = 0; i < n; i++) {
-        _btn_data.push_back({this, _apps[i].app_id});
-        BtnData& bd = _btn_data.back();
-
-        lv_obj_t* btn = lv_obj_create(_scr);
-        lv_obj_set_size(btn, btn_w, BTN_H);
-        lv_obj_set_pos(btn, start_x + i * (btn_w + BTN_GAP), y);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().card[3]), 0);
-        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().press), LV_STATE_PRESSED);
-        lv_obj_set_style_radius(btn, 20, 0);
-        lv_obj_set_style_border_width(btn, 1, 0);
-        lv_obj_set_style_border_color(btn, lv_color_hex(theme::cur().border), 0);
-        lv_obj_set_style_border_opa(btn, LV_OPA_70, 0);
-        lv_obj_set_style_shadow_width(btn, 0, 0);
-        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-
-        lv_obj_t* lbl = lv_label_create(btn);
-        lv_label_set_text(lbl, _apps[i].name.c_str());
-        lv_obj_set_align(lbl, LV_ALIGN_CENTER);
-        lv_obj_set_style_text_color(lbl, lv_color_hex(theme::cur().text_hi), 0);  // 随主题(浅色主题深字)
-        lv_obj_set_style_text_font(lbl, zh_font_md(), 0);  // 24px×1.25=30px 视觉
-        lv_obj_set_style_transform_scale(lbl, 320, 0);   // ≈1.25x: 按钮文字再大一点 (用户指定)
-        // Subtle dark text shadow for legibility over the bright gradient.
-        lv_obj_set_style_text_opa(lbl, LV_OPA_COVER, 0);
-
-        lv_obj_add_event_cb(btn, _btn_event_cb, LV_EVENT_CLICKED, &bd);
-    }
+    // 主页 Dock (设置·App Tab 可配显隐/顺序): NVS 配置 → 底部按钮行
+    _loadDockCfg();
+    _rebuildDock();
 
     // ── Hero card (deep pine green, video-style) — replaces the old top status bar ──
     // Clock / date / lunar / weather lines in light ink on flat deep green
@@ -1394,6 +1471,7 @@ void AppHome::_closeModal()
     _qs_ss_chk = _qs_ss_dd = nullptr;
     _net_ssid = _net_pass = _net_host = _net_ssid_dd = _net_kb = _net_status = nullptr;
     _wx_body  = nullptr;
+    _apps_list = nullptr;   // App Tab 行容器随 modal 删除 (防悬垂)
 }
 
 lv_obj_t* AppHome::_openModal(int card_w, int card_h, const char* title)
@@ -1503,14 +1581,15 @@ void AppHome::_openPowerDialog()
 }
 
 // ─── Quick-settings dialog (gear tap): 系统 Tab = 音量/亮度/屏保/定时,
-//     新闻 Tab = 新闻源多选, 账户 Tab = 想法云账户 (NotesAccountPanel,
-//     原 AppIdea ☁ 弹层迁入 2026-11-20; 三 Tab 2026-11-20 晚加宽 900) ──
+//     App Tab = 主页 Dock 显隐/排序 (oneapp cardputer 设置·APP 同款),
+//     账户 Tab = 想法云账户 (NotesAccountPanel)。新闻源设置已撤 (2026-12-15
+//     用户指定: 新闻 app 内已有「源设置」, 弹窗里那份冗余) ──
 void AppHome::_openQuickSettings()
 {
     lv_obj_t* card = _openModal(900, 640, "设置");
 
     // ── Tab header (lottery 同款: CHECKABLE 按钮 + 容器 HIDDEN 切换) ──
-    static const char* const kTabs[] = {"系统", "新闻", "账户"};
+    static const char* const kTabs[] = {"系统", "App", "账户"};
     for (int i = 0; i < 3; i++) {
         lv_obj_t* b = lv_button_create(card);
         lv_obj_set_size(b, 260, 48);
@@ -1547,7 +1626,7 @@ void AppHome::_openQuickSettings()
         return p;
     };
     _qs_tab_sys  = mk_page();
-    _qs_tab_news = mk_page();
+    _qs_tab_apps = mk_page();
     _qs_tab_acct = mk_page();
 
     // ── 系统 Tab (web 版为空: 音量/亮度/屏保/定时全是 Tab5 硬件专属) ──
@@ -1708,18 +1787,13 @@ void AppHome::_openQuickSettings()
         }, this);
     lv_obj_set_pos(pwr, 40, 340);   // 定时开关机下拉 (y276+44) 下方
 
-    // 新闻源多选已拆到「新闻」Tab (2026-11-20)。
+    // 新闻源多选已拆到「新闻」Tab (2026-11-20)。2026-12-15 随新闻 Tab 一并
+    // 撤出设置弹窗 —— 新闻 app 右上「源设置」是唯一入口 (用户指定)。
 
 #endif  // !PLATFORM_BUILD_WEB
 
-    // ── 新闻 Tab (新闻源多选: 主页新闻卡轮播来源, 2026-11-20 自系统 Tab 拆出) ──
-    lv_obj_t* nw = _qs_tab_news;
-    lv_obj_t* nw_l = lv_label_create(nw);
-    lv_label_set_text(nw_l, "新闻");
-    lv_obj_set_pos(nw_l, 40, 12);
-    lv_obj_set_style_text_color(nw_l, lv_color_hex(T_LBL()), 0);
-    lv_obj_set_style_text_font(nw_l, zh_font_lg(), 0);
-    _buildNewsChips(nw, 40, 56, 900 - 80);
+    // ── App Tab (主页 Dock 显隐/排序, oneapp cardputer 设置·APP 同款交互) ──
+    _buildAppsTab(_qs_tab_apps);
 
     // ── 账户 Tab (想法云账户: 扫码/注册/退出, 原 AppIdea ☁ 弹层迁入) ──
     g_notes_acct.open(_qs_tab_acct);
@@ -1749,15 +1823,15 @@ void AppHome::_setQsTab(int i)
         if (k == i) lv_obj_add_state(_qs_tab_btns[k], LV_STATE_CHECKED);
         else lv_obj_clear_state(_qs_tab_btns[k], LV_STATE_CHECKED);
     }
-    lv_obj_t* pages[3] = {_qs_tab_sys, _qs_tab_news, _qs_tab_acct};
+    lv_obj_t* pages[3] = {_qs_tab_sys, _qs_tab_apps, _qs_tab_acct};
     for (int k = 0; k < 3; k++) {
         if (!pages[k]) continue;
         if (k == i) lv_obj_clear_flag(pages[k], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(pages[k], LV_OBJ_FLAG_HIDDEN);
     }
-    mclog::tagInfo(_tag, "qs tab={} sys/news/acct hidden={}/{}/{}", i,
+    mclog::tagInfo(_tag, "qs tab={} sys/apps/acct hidden={}/{}/{}", i,
         _qs_tab_sys ? lv_obj_has_flag(_qs_tab_sys, LV_OBJ_FLAG_HIDDEN) : -1,
-        _qs_tab_news ? lv_obj_has_flag(_qs_tab_news, LV_OBJ_FLAG_HIDDEN) : -1,
+        _qs_tab_apps ? lv_obj_has_flag(_qs_tab_apps, LV_OBJ_FLAG_HIDDEN) : -1,
         _qs_tab_acct ? lv_obj_has_flag(_qs_tab_acct, LV_OBJ_FLAG_HIDDEN) : -1);
     fflush(stdout);
     fflush(stderr);
@@ -1864,87 +1938,157 @@ void AppHome::_qsPs_dd_cb(lv_event_t* e)
     }
 }
 
-// ─── 新闻源 chips (设置弹窗; 2026-11-21 对齐 oneapp: 完整源表 NVS
-// news_feeds [{id,name,url,on}], chip 显隐开关与新闻 app 页签/抓取同一张表,
-// 自定义源也在此显隐; 增删改在 新闻 app·源设置) ───────────────────────────
+// ─── 设置·App Tab (主页 Dock 配置; oneapp cardputer 设置·APP 同款交互):
+//     可见行在前 = Dock 序 (↑↓ 相邻对调, 「工 具」锁末位), 隐藏候选在后 =
+//     「加入」上 Dock (满 8 个拒绝)。改动即存 NVS + 局部重建 Dock (弹窗在
+//     layer_top, 不受影响) ────────────────────────────────────────────────
 namespace {
-struct ChipIdCtx {
-    AppHome* app;
-    std::string id;
+struct AppsRowCtx {
+    AppHome*    home;
+    std::string key;
+    int         tag;   // 0=↑ 1=↓ 2=显隐切换
 };
 }
 
-void AppHome::_buildNewsChips(lv_obj_t* card, int x, int y, int w)
+void AppHome::_buildAppsTab(lv_obj_t* page)
 {
-    auto table = newsfeed::loadTable();
-
-    // 容器: flex ROW + wrap, chip 宽随内容自适应; 11+ 源三行排开 → 高度
-    // 放宽到 280 + 竖向滚动兜底 (旧版 124 装 8 源两行)
-    lv_obj_t* box = lv_obj_create(card);
-    lv_obj_set_pos(box, x, y);
-    lv_obj_set_size(box, w, 280);
-    lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(box, 0, 0);
-    lv_obj_set_style_pad_all(box, 0, 0);
-    lv_obj_set_style_pad_row(box, 10, 0);
-    lv_obj_set_style_pad_column(box, 8, 0);
-    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-    lv_obj_set_scroll_dir(box, LV_DIR_VER);           // 源多到装不下时竖向可拖
-    lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_OFF);
-
-    for (auto& e : table) {
-        lv_obj_t* chip = lv_button_create(box);
-        lv_obj_set_size(chip, LV_SIZE_CONTENT, 52);
-        lv_obj_set_style_pad_left(chip, 20, 0);
-        lv_obj_set_style_pad_right(chip, 20, 0);
-        lv_obj_set_style_bg_color(chip, lv_color_hex(theme::cur().track), 0);
-        lv_obj_set_style_bg_color(chip, lv_color_hex(T_ACCENT()), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(chip, lv_color_hex(theme::cur().press), LV_STATE_PRESSED);
-        lv_obj_set_style_radius(chip, 22, 0);
-        lv_obj_set_style_shadow_width(chip, 0, 0);
-        lv_obj_add_flag(chip, LV_OBJ_FLAG_CHECKABLE);
-        lv_obj_clear_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
-        if (e.on) lv_obj_add_state(chip, LV_STATE_CHECKED);
-        auto* ctx = new ChipIdCtx{this, e.id};
-        lv_obj_add_event_cb(chip, _qsNews_cb, LV_EVENT_VALUE_CHANGED, ctx);
-        lv_obj_add_event_cb(chip, [](lv_event_t* ev) {
-            delete static_cast<ChipIdCtx*>(lv_event_get_user_data(ev));
-        }, LV_EVENT_DELETE, ctx);
-        // 选中态文字色挂 chip 按钮层 (label 继承): accent 亮底配 ink_on 墨色
-        lv_obj_set_style_text_color(chip, lv_color_hex(T_LBL()), 0);
-        lv_obj_set_style_text_color(chip, lv_color_hex(theme::ink_on(T_ACCENT())),
-                                    LV_STATE_CHECKED);
-        lv_obj_t* l = lv_label_create(chip);
-        lv_label_set_text(l, e.name.c_str());
-        lv_obj_set_style_text_font(l, zh_font_lg(), 0);   // 与「音量」标签同档 (2026-11-20 用户要求)
-        lv_obj_center(l);
-    }
-
-    // 引导: 增删改入口在新闻 app (oneapp S 键视图同款职责拆分)
-    lv_obj_t* hint = lv_label_create(card);
-    lv_label_set_text(hint, "增删自定义源 → 新闻 app 右上「源设置」");
-    lv_obj_set_pos(hint, x, y + 292);
+    lv_obj_t* hint = lv_label_create(page);
+    lv_label_set_text(hint, "「上屏/移出」控制主页底部 Dock · ↑↓ 调顺序 · "
+                            "「工 具」固定末位 · 最多 8 个");
+    lv_obj_set_pos(hint, 40, 6);
     lv_obj_set_style_text_font(hint, zh_font_sm(), 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(theme::cur().text_dim), 0);
+
+    // 行容器: 15 候选 × 62 行距超一屏 → 竖向滚动 (清除弹性防底缘误判)
+    _apps_list = lv_obj_create(page);
+    lv_obj_set_pos(_apps_list, 0, 44);
+    lv_obj_set_size(_apps_list, 900, 422 - 44);
+    lv_obj_set_style_bg_opa(_apps_list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(_apps_list, 0, 0);
+    lv_obj_set_style_pad_all(_apps_list, 0, 0);
+    lv_obj_set_scroll_dir(_apps_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(_apps_list, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_clear_flag(_apps_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    _appsTabRefresh();
 }
 
-void AppHome::_qsNews_cb(lv_event_t* e)
+void AppHome::_appsTabRefresh()
 {
-    auto* ctx = static_cast<ChipIdCtx*>(lv_event_get_user_data(e));
-    lv_obj_t* chip = lv_event_get_current_target_obj(e);
+    if (!_apps_list) return;
+    lv_obj_clean(_apps_list);   // 行对象全删重建 (ctx 挂 LV_EVENT_DELETE 自释放)
 
-    // chip CHECKABLE 已自翻状态 → 按 chip 态落表 (全部隐藏合法, oneapp 同款)
-    bool on = lv_obj_has_state(chip, LV_STATE_CHECKED);
-    auto t = newsfeed::loadTable();
-    for (auto& x : t) {
-        if (x.id != ctx->id) continue;
-        x.on = on;
-        newsfeed::saveTable(t);   // 落盘 + 换生效表 + 后台推云
-        break;
+    auto mk_row_btn = [&](const char* txt, int x, int y, int w, uint32_t bg,
+                          const std::string& key, int tag) {
+        lv_obj_t* b = lv_button_create(_apps_list);
+        lv_obj_set_size(b, w, 46);
+        lv_obj_set_pos(b, x, y);
+        lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+        lv_obj_set_style_radius(b, 10, 0);
+        lv_obj_set_style_shadow_width(b, 0, 0);
+        auto* ctx = new AppsRowCtx{this, key, tag};
+        lv_obj_add_event_cb(b, _appsRow_cb, LV_EVENT_CLICKED, ctx);
+        lv_obj_add_event_cb(b, [](lv_event_t* ev) {
+            delete static_cast<AppsRowCtx*>(lv_event_get_user_data(ev));
+        }, LV_EVENT_DELETE, ctx);
+        lv_obj_t* l = lv_label_create(b);
+        lv_label_set_text(l, txt);
+        lv_obj_set_style_text_font(l, zh_font_lg(), 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(theme::ink_on(bg)), 0);   // 亮底墨字 (浅色主题 track)
+        lv_obj_center(l);
+    };
+
+    // 行序: Dock 可见序 (序号徽标) 在前, 隐藏候选在后 (oneapp _apps_grouped 同款)
+    int y = 4;
+    for (size_t i = 0; i < _dock_order.size(); i++) {
+        const AppEntry* e = _dockFind(_dock_order[i]);
+        if (!e) continue;
+        const bool is_tools = (e->key == "tools");
+        // 行底条 (可见行 card 底, 隐藏行透明)
+        lv_obj_t* row = lv_obj_create(_apps_list);
+        lv_obj_set_pos(row, 12, y);
+        lv_obj_set_size(row, 876, 54);
+        lv_obj_set_style_bg_color(row, lv_color_hex(theme::cur().card[3]), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_radius(row, 12, 0);
+        lv_obj_set_style_pad_all(row, 0, 0);
+        lv_obj_clear_flag(row, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+
+        char rank_b[16];
+        snprintf(rank_b, sizeof(rank_b), "%zu", i + 1);
+        lv_obj_t* rk = lv_label_create(row);
+        lv_label_set_text(rk, rank_b);
+        lv_obj_set_style_text_font(rk, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(rk, lv_color_hex(T_ACCENT()), 0);
+        lv_obj_align(rk, LV_ALIGN_LEFT_MID, 18, 0);
+
+        lv_obj_t* nm = lv_label_create(row);
+        lv_label_set_text(nm, e->name.c_str());
+        lv_obj_set_style_text_font(nm, zh_font_lg(), 0);
+        lv_obj_set_style_text_color(nm, lv_color_hex(theme::cur().text_hi), 0);
+        lv_obj_align(nm, LV_ALIGN_LEFT_MID, 56, 0);
+
+        if (is_tools) {
+            lv_obj_t* lk = lv_label_create(row);
+            lv_label_set_text(lk, "固定");
+            lv_obj_set_style_text_font(lk, zh_font_sm(), 0);
+            lv_obj_set_style_text_color(lk, lv_color_hex(theme::cur().text_dim), 0);
+            lv_obj_align(lk, LV_ALIGN_RIGHT_MID, -24, 0);
+        } else {
+            mk_row_btn("↑", 560, y, 64, T_BTN(), e->key, 0);
+            mk_row_btn("↓", 632, y, 64, T_BTN(), e->key, 1);
+            mk_row_btn("移出", 720, y, 120, T_WARN(), e->key, 2);
+        }
+        y += 62;
     }
-    ctx->app->_news_dirty = true;
-    ctx->app->_last_dash_ms = 0;   // 下一个 onRunning tick (≤1s) 立即重拉仪表盘(含新闻)
+    for (const auto& c : _cands) {
+        bool in = false;
+        for (const auto& k : _dock_order)
+            if (k == c.key) { in = true; break; }
+        if (in) continue;
+        mk_row_btn(c.name.c_str(), 12, y, 876 - 248, theme::cur().track, c.key, 2);
+        // 隐藏行: 整行宽按钮, 点 = 上 Dock (文案即动作)
+        // (名即按钮文字; 满员时回调里 toast 拒绝)
+        y += 62;
+    }
+}
+
+void AppHome::_appsRow_cb(lv_event_t* e)
+{
+    auto* ctx = static_cast<AppsRowCtx*>(lv_event_get_user_data(e));
+    AppHome* self = ctx->home;
+    const std::string& key = ctx->key;
+
+    auto in_dock = [&]() {
+        for (size_t i = 0; i < self->_dock_order.size(); i++)
+            if (self->_dock_order[i] == key) return (int)i;
+        return -1;
+    };
+
+    if (ctx->tag == 2) {   // 显隐切换
+        const int idx = in_dock();
+        if (idx >= 0) {
+            if (key == "tools") return;   // 恒显示 (UI 上无此按钮, 兜底)
+            self->_dock_order.erase(self->_dock_order.begin() + idx);
+        } else {
+            if ((int)self->_dock_order.size() >= self->DOCK_MAX) return;   // 满员
+            // 插到 tools (恒末位) 之前
+            if (!self->_dock_order.empty() && self->_dock_order.back() == "tools")
+                self->_dock_order.insert(self->_dock_order.end() - 1, key);
+            else
+                self->_dock_order.push_back(key);
+        }
+    } else {               // 0=↑ 1=↓: 可见序内相邻对调 (tools 锁末)
+        const int idx = in_dock();
+        if (idx < 0) return;
+        const int j = idx + (ctx->tag == 0 ? -1 : 1);
+        if (j < 0 || j >= (int)self->_dock_order.size()) return;
+        if (key == "tools" || self->_dock_order[j] == "tools") return;
+        std::swap(self->_dock_order[idx], self->_dock_order[j]);
+    }
+    self->_saveDockCfg();
+    self->_rebuildDock();      // 主页 Dock 即时生效 (弹窗在 layer_top 不受影响)
+    self->_appsTabRefresh();   // 行序/按钮重排
 }
 
 // ─── Network dialog (WiFi tap): WiFi + HA server ────────────────────────────
@@ -2128,10 +2272,9 @@ void AppHome::_statusClick_cb(lv_event_t* e)
     else if (tag == 3) self->_openQuickSettings();
     else if (tag == 4) self->_openWeatherDialog();
     else if (tag == 5 && self->_open_email) self->_open_email();
-    else if (tag == 6) {   // 收音机后台播放中 → 回收音机页
-        for (auto& e : self->_apps) {
-            if (e.name == "收音机") { mooncake::GetMooncake().openApp(e.app_id); break; }
-        }
+    else if (tag == 6) {   // 收音机后台播放中 → 回收音机页 (Dock 配置无关, 恒按 key 找)
+        if (const AppEntry* e = self->_dockFind("radio"))
+            mooncake::GetMooncake().openApp(e->app_id);
     }
     else if (tag == 7 && self->_open_yt_cb) {   // 油管后台播放中 → 回油管播放页
         self->_open_yt_cb();

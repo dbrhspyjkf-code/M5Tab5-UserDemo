@@ -10,14 +10,18 @@
 class AppHome : public mooncake::AppAbility {
 public:
     struct AppEntry {
+        std::string key;    // dock 配置稳定键 (NVS home_dock; mooncake id 是运行期值)
         std::string name;
         int         app_id;
     };
 
     AppHome();
 
-    // Called from app_installer after all apps are installed
-    void addApp(const std::string& name, int app_id);
+    // Called from app_installer after all apps are installed.
+    // addApp = 缺省上 Dock 的候选 (install 顺序 = 缺省 Dock 序);
+    // addCandidate = 备选池 (缺省不显示, 设置·App Tab 可加入)。
+    void addApp(const std::string& key, const std::string& name, int app_id);
+    void addCandidate(const std::string& key, const std::string& name, int app_id);
 
     // Called by child app's close callback — reloads home screen before the
     // child app destroys its own screen objects.
@@ -56,11 +60,26 @@ public:
     void onClose()   override;
 
 private:
-    std::vector<AppEntry> _apps;
+    // ── 主页 Dock (2026-12-15 oneapp cardputer 同款: 设置·App Tab 配置哪些
+    // app 上 Dock + 顺序; NVS home_dock = JSON key 数组, tools 恒末位恒显示) ──
+    std::vector<AppEntry> _cands;       // 全部可上 Dock 的候选 (installer 注册)
+    std::vector<std::string> _dock_order;  // 当前 Dock 显示的 key 序 (tools 恒尾)
+    static constexpr int DOCK_MAX = 8;  // 含 tools; 8 个时按钮 ~130px 四字名放得下
+    std::vector<lv_obj_t*> _dock_btns;  // dock 按钮对象 (设置改动 → 局部重建)
+    void _loadDockCfg();                // NVS home_dock → _dock_order (净化/缺省)
+    void _saveDockCfg();                // _dock_order → NVS
+    void _rebuildDock();                // 按 _dock_order 重建底部按钮 (不动弹窗)
+    const AppEntry* _dockFind(const std::string& key) const;
+    // 设置弹窗「App」Tab (oneapp cardputer 设置·APP 同款交互):
+    // 行 = 可见序在前 (↑↓ 相邻对调, tools 锁末) + 隐藏候选在后 (加入/隐藏)
+    lv_obj_t* _apps_list = nullptr;     // App Tab 行容器 (每次重排整建)
+    void _buildAppsTab(lv_obj_t* page);
+    void _appsTabRefresh();
+    static void _appsRow_cb(lv_event_t* e);
     lv_obj_t*  _scr          = nullptr;
     int        _child_app_id = -1;
 
-    // Parallel array to _apps — stable pointers needed for LVGL event user_data
+    // Parallel array to dock buttons — stable pointers needed for LVGL event user_data
     struct BtnData { AppHome* home; int app_id; };
     std::vector<BtnData> _btn_data;
 
@@ -127,7 +146,7 @@ private:
     std::string _news_date;              // 数据源 fetched ("MM-DD HH:MM", 弹窗 meta 行)
     int      _car_idx = 0;
     uint32_t _car_ms  = 0;
-    std::atomic<bool> _news_dirty{false};   // 设置弹窗改源 → 轮播立即重拉
+    std::atomic<bool> _news_dirty{false};   // 新闻 app 改源 → 轮播立即重拉 (设置弹窗 chips 已撤)
     std::string _ipo_txt = "\x01";     // \x01=未拉取哨兵 (空串=确认无新股)
     int _sent_offset = 0;   // 每日一句偏移 (点击换句累计, 轮询沿用)
 
@@ -178,9 +197,9 @@ private:
     lv_obj_t* _qs_ps_chk  = nullptr;  // quick-settings 定时开关机 checkbox (NVS psched_en)
     lv_obj_t* _qs_ps_off_dd = nullptr; // quick-settings 关机时间下拉 (NVS psched_off)
     lv_obj_t* _qs_ps_on_dd  = nullptr; // quick-settings 开机时间下拉 (NVS psched_on)
-    lv_obj_t* _qs_tab_btns[3] = {nullptr, nullptr, nullptr}; // quick-settings Tab 按钮 (系统/新闻/账户)
+    lv_obj_t* _qs_tab_btns[3] = {nullptr, nullptr, nullptr}; // quick-settings Tab 按钮 (系统/App/账户)
     lv_obj_t* _qs_tab_sys  = nullptr; // quick-settings 系统 Tab 内容容器
-    lv_obj_t* _qs_tab_news = nullptr; // quick-settings 新闻 Tab 内容容器 (新闻源多选)
+    lv_obj_t* _qs_tab_apps = nullptr; // quick-settings App Tab 内容容器 (主页 Dock 配置)
     lv_obj_t* _qs_tab_acct = nullptr; // quick-settings 账户 Tab 内容容器 (NotesAccountPanel)
     int       _qs_tab      = 0;       // 当前 Tab (theme 切换 rebuild 重开后恢复)
     lv_obj_t* _net_ssid   = nullptr;  // network dialog: SSID textarea
@@ -195,9 +214,9 @@ private:
     lv_obj_t* _openModal(int card_w, int card_h, const char* title);
     void _openPowerDialog();
     void _openQuickSettings();
-    void _setQsTab(int i);                                      // 系统/账户 Tab 切换
-    void _buildNewsChips(lv_obj_t* card, int x, int y, int w);  // 新闻源显隐 chips (NVS news_feeds 源表)
+    void _setQsTab(int i);                                      // 系统/App/账户 Tab 切换
     void _openNetworkDialog();
+
     void _doNetworkScan();
     void _doNetworkSave();
 
@@ -211,7 +230,6 @@ private:
     static void _qsSs_dd_cb(lv_event_t* e);   // 闲置超时下拉 → NVS screensaver_min
     static void _qsPs_chk_cb(lv_event_t* e);  // 定时开关机 → NVS psched_en
     static void _qsPs_dd_cb(lv_event_t* e);   // 关机/开机时间下拉 → NVS psched_off / psched_on
-    static void _qsNews_cb(lv_event_t* e);    // 新闻源 chip 切换 → NVS news_feeds + 轮播重拉
     void _refreshThemeBtn();                   // 按钮文字 ← 当前主题名
     static void _netTa_cb(lv_event_t* e);
     static void _netKb_cb(lv_event_t* e);

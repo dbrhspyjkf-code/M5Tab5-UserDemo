@@ -369,17 +369,30 @@ inline void on_install_apps()
     });
 
     // ── Register apps in the home screen ──
-    home->addApp("智能家居", ha_id);
+    // Dock 候选池 (2026-12-15 设置·App Tab 可配显隐/顺序, NVS home_dock):
+    // addApp = 缺省上 Dock (注册序 = 缺省序), addCandidate = 缺省隐藏备选。
+    // key 是 NVS 配置稳定键, 勿改 (home_dock JSON 里存的就是它)。
+    home->addApp("ha", "智能家居", ha_id);
     // 2026-11-05: 「小智」按钮 →「新闻」(xiaozhi 仍在装, 唤醒词"你好小智"照常进入)
-    home->addApp("新闻", nw_id);
-    home->addApp("行情", st_id);   // 2026-10-28: 入口从工具页移到主页底部; 2026-11-11 改名行情
-    home->addApp("收音机", ra_id);
+    home->addApp("news", "新闻", nw_id);
+    home->addApp("stocks", "行情", st_id);   // 2026-10-28: 入口从工具页移到主页底部; 2026-11-11 改名行情
+    home->addApp("radio", "收音机", ra_id);
 #ifndef PLATFORM_BUILD_WEB
-    home->addApp("播放器", pl_id);
+    home->addApp("player", "播放器", pl_id);
 #endif
     // 2026-11-05: 主页「计时器」按钮 →「想 法」(计时器迁工具页, 入口不丢)
-    home->addApp("想 法", id_id);
-    home->addApp("工  具", set_id);   // 2026-10-28: 移到最右 (用户指定)
+    home->addApp("idea", "想 法", id_id);
+    home->addApp("tools", "工  具", set_id);   // 2026-10-28: 移到最右 (用户指定); 设置·App Tab 恒显示末位
+    // 备选池 (默认隐藏, 设置·App Tab 「上屏」加入)
+    home->addCandidate("timer", "计时器", ti_id);
+    home->addCandidate("calendar", "万年历", cal_id);
+    home->addCandidate("health", "健康", hl_id);
+    home->addCandidate("lottery", "双色球", lo_id);
+    home->addCandidate("gallery", "图 库", ga_id);
+    home->addCandidate("ssh", "SSH", sh_id);
+#ifndef PLATFORM_BUILD_WEB
+    home->addCandidate("lora", "LoRa", lc_id);
+#endif
 #ifdef PLATFORM_BUILD_DESKTOP
     // 桌面调试: TAB5_OPEN_CALENDAR=1 启动即打开万年历; TAB5_OPEN_SSH=1 打开 SSH 表单
     if (const char* e = getenv("TAB5_OPEN_CALENDAR")) {
