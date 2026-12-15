@@ -132,7 +132,7 @@ private:
     int _sent_offset = 0;   // 每日一句偏移 (点击换句累计, 轮询沿用)
 
     struct OpiModule { lv_obj_t* val = nullptr; lv_obj_t* bar = nullptr; };
-    OpiModule  _opi_mod[5] = {};    // 负载 / CPU / 内存 / 交换 / 磁盘
+    OpiModule  _opi_mod[3] = {};    // CPU / 内存 / 交换 (2026-12-15 负载/磁盘移除)
     lv_obj_t*  _opi_uptime = nullptr;
     lv_obj_t*  _opi_ip     = nullptr;
     lv_obj_t*  _opi_temp   = nullptr;  // "48℃"
@@ -141,10 +141,9 @@ private:
     struct OpiData {
         bool ok = false;
         std::string ip, uptime;
-        double load1 = 0, load5 = 0, load15 = 0, cpu = 0;
-        double mem_pct = 0, swap_pct = 0, disk_pct = 0, temp = 0;
+        double cpu = 0;
+        double mem_pct = 0, swap_pct = 0, temp = 0;
         int mem_used_a = 0, mem_tot_a = 0;  // GB×10, 保留 1 位小数
-        int disk_used = 0, disk_tot = 0;    // GB 整数
         int fan_rpm = -1;                   // -1 = 无风扇数据(被动)
     };
     OpiData    _opi;                  // guarded by _dash_mutex

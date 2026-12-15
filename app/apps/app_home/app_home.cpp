@@ -542,10 +542,10 @@ void AppHome::onOpen()
             static_cast<AppHome*>(lv_event_get_user_data(e))->_openNewsDialog();
         }, LV_EVENT_LONG_PRESSED, this);
     }
-    {   // 05 OrangePi 宽卡: header + 3x2 module grid（阈值变色条, 参考
-        // Mac 的 orange-pi.widget; 温度格无条, 显示风扇状态）— 渐变最深一张
-        // 2026-12-15 健康卡移除 (用户指定), OPi 卡自 y=620 上移补位到 465
-        lv_obj_t* card = row_card(465, 212, theme::cur().card[3], theme::cur().border);
+    {   // 05 OrangePi 宽卡 (2026-12-15 用户指定: 与新闻卡同高 143, 负载/磁盘
+        // 不再显示): header + 单行 4 格 = CPU/内存/交换 (阈值变色条) + 温度
+        // (数值按阈值变色, 无条); 健康卡移除后自 y=620 补位到 465
+        lv_obj_t* card = row_card(465, 143, theme::cur().card[3], theme::cur().border);
 
         _opi_dot = lv_obj_create(card);
         lv_obj_set_size(_opi_dot, 12, 12);
@@ -562,12 +562,12 @@ void AppHome::onOpen()
         _opi_ip     = mk_lbl(card, zh_font_md(), theme::cur().text_dim, "--", LV_ALIGN_TOP_LEFT, 128, 14);
         _opi_uptime = mk_lbl(card, zh_font_md(), theme::cur().text_dim, "--", LV_ALIGN_TOP_RIGHT, -24, 14);
 
-        static const char* const MOD_LABELS[5] = {"负载", "CPU", "内存", "交换", "磁盘"};
-        static const int CELL_X[3] = {24, 312, 600};   // 844 卡内均布 (68 间隙)
-        static const int CELL_W    = 220;
+        static const char* const MOD_LABELS[3] = {"CPU", "内存", "交换"};
+        static const int CELL_X[4] = {24, 228, 432, 636};   // 844 卡内 4 列均布
+        static const int CELL_W    = 184;
         auto mod_at = [&](int i) -> OpiModule& {
             OpiModule& m = _opi_mod[i];
-            int x = CELL_X[i % 3], y = (i / 3) == 0 ? 66 : 134;
+            const int x = CELL_X[i], y = 66;
             lv_obj_t* lbl = lv_label_create(card);
             lv_obj_set_style_text_font(lbl, zh_font_md(), 0);
             lv_obj_set_style_text_color(lbl, lv_color_hex(theme::cur().text_dim), 0);
@@ -592,19 +592,19 @@ void AppHome::onOpen()
             lv_obj_set_style_bg_opa(m.bar, LV_OPA_COVER, LV_PART_INDICATOR);
             return m;
         };
-        for (int i = 0; i < 5; i++) mod_at(i);
+        for (int i = 0; i < 3; i++) mod_at(i);
 
-        // 温度格（第 6 格）: 数值按阈值变色 (风扇状态 2026-10-28 用户要求去掉)
+        // 温度格 (第 4 列): 数值按阈值变色 (风扇状态 2026-10-28 用户要求去掉)
         lv_obj_t* tl = lv_label_create(card);
         lv_obj_set_style_text_font(tl, zh_font_md(), 0);
         lv_obj_set_style_text_color(tl, lv_color_hex(theme::cur().text_dim), 0);
         lv_label_set_text(tl, "温度");
-        lv_obj_set_pos(tl, CELL_X[2], 134 + 2);
+        lv_obj_set_pos(tl, CELL_X[3], 66 + 2);
         _opi_temp = lv_label_create(card);
         lv_obj_set_style_text_font(_opi_temp, zh_font_md(), 0);
         lv_obj_set_style_text_color(_opi_temp, lv_color_hex(theme::cur().ok), 0);
         lv_label_set_text(_opi_temp, "--℃");
-        lv_obj_set_pos(_opi_temp, CELL_X[2] + 76, 134 + 2);
+        lv_obj_set_pos(_opi_temp, CELL_X[3] + 76, 66 + 2);
     }
     _last_dash_ms = 0;  // force first fetch on next onRunning tick
     _last_status_ms = 0;
@@ -1159,23 +1159,12 @@ void AppHome::_fetch_dashboard()
             od.ok     = true;
             od.ip     = sub(j, "host").value("ip", std::string());
             od.uptime = sub(j, "host").value("uptime_human", std::string());
-            auto ld = sub(j, "load");
-            od.load1  = ld.value("load1", 0.0);
-            od.load5  = ld.value("load5", 0.0);
-            od.load15 = ld.value("load15", 0.0);
-            od.cpu    = ld.value("cpu_percent", 0.0);
+            od.cpu    = sub(j, "load").value("cpu_percent", 0.0);
             auto mm = sub(j, "memory");
             od.mem_pct   = mm.value("percent", 0.0);
             od.swap_pct  = mm.value("swap_percent", 0.0);
             od.mem_used_a = (int)(mm.value("used_mb", 0.0) / 102.4 + 0.5);  // GB×10
             od.mem_tot_a  = (int)(mm.value("total_mb", 0.0) / 102.4 + 0.5);
-            nlohmann::json dk = PsramJson::object();
-            if (j.contains("disk") && j["disk"].is_array() && !j["disk"].empty()
-                && j["disk"][0].is_object())
-                dk = j["disk"][0];
-            od.disk_pct  = dk.value("percent", 0.0);
-            od.disk_used = (int)(dk.value("used_gb", 0.0) + 0.5);
-            od.disk_tot  = (int)(dk.value("total_gb", 0.0) + 0.5);
             auto th = sub(j, "thermal");
             od.temp = th.value("cpu_temp_c", 0.0);
             if (th.contains("fan_rpm") && th["fan_rpm"].is_number())
@@ -1305,27 +1294,18 @@ void AppHome::_updateOpiWidgets()
     lv_label_set_text(_opi_uptime, _opi.uptime.c_str());
     lv_label_set_text(_opi_ip, _opi.ip.c_str());
 
-    // 负载（条取 load1/4 核 ≈ 100%，与 Mac widget 一致）
-    snprintf(v, sizeof(v), "%.2f %.2f %.2f", _opi.load1, _opi.load5, _opi.load15);
-    lv_label_set_text(_opi_mod[0].val, v);
-    set_bar(_opi_mod[0].bar, _opi.load1 / 4.0 * 100.0, 60, 80);
-
     snprintf(v, sizeof(v), "%.1f%%", _opi.cpu);
-    lv_label_set_text(_opi_mod[1].val, v);
-    set_bar(_opi_mod[1].bar, _opi.cpu, 60, 80);
+    lv_label_set_text(_opi_mod[0].val, v);
+    set_bar(_opi_mod[0].bar, _opi.cpu, 60, 80);
 
     snprintf(v, sizeof(v), "%d.%d/%dG %.0f%%", _opi.mem_used_a / 10, _opi.mem_used_a % 10,
              (_opi.mem_tot_a + 5) / 10, _opi.mem_pct);
-    lv_label_set_text(_opi_mod[2].val, v);
-    set_bar(_opi_mod[2].bar, _opi.mem_pct, 70, 85);
+    lv_label_set_text(_opi_mod[1].val, v);
+    set_bar(_opi_mod[1].bar, _opi.mem_pct, 70, 85);
 
     snprintf(v, sizeof(v), "%.0f%%", _opi.swap_pct);
-    lv_label_set_text(_opi_mod[3].val, v);
-    set_bar(_opi_mod[3].bar, _opi.swap_pct, 70, 85);
-
-    snprintf(v, sizeof(v), "%d/%dG %.0f%%", _opi.disk_used, _opi.disk_tot, _opi.disk_pct);
-    lv_label_set_text(_opi_mod[4].val, v);
-    set_bar(_opi_mod[4].bar, _opi.disk_pct, 70, 85);
+    lv_label_set_text(_opi_mod[2].val, v);
+    set_bar(_opi_mod[2].bar, _opi.swap_pct, 70, 85);
 
     // 温度格: 数值按阈值变色 (风扇状态已去掉, 2026-10-28 用户要求)
     snprintf(v, sizeof(v), "%.0f℃", _opi.temp);
