@@ -1229,11 +1229,11 @@ void AppRadio::onOpen()
     _hdr_loc = lv_label_create(_scr);   // 归属地徽标, 右缘对齐列表右边界 x=700
     lv_obj_set_style_text_font(_hdr_loc, zh_font_sm(), 0);
     lv_obj_set_style_text_color(_hdr_loc, lv_color_hex(C_ACCENT), 0);
-    lv_obj_align(_hdr_loc, LV_ALIGN_TOP_RIGHT, -580, 26);
+    lv_obj_align(_hdr_loc, LV_ALIGN_TOP_RIGHT, -700, 26);   // 右缘对齐列表右界 x=580
 
     _tabs = lv_obj_create(_scr);
     lv_obj_set_pos(_tabs, 40, 58);
-    lv_obj_set_size(_tabs, 660, 48);   // 40..700, 右缘贴播放面板 (留 20 缝, 2026-12-15 用户: 取消列表与面板间空白列)
+    lv_obj_set_size(_tabs, 540, 48);   // 40..580, 右缘距面板 (x600) 20 缝 (2026-12-15 用户: 面板改半屏 640)
     lv_obj_set_style_bg_opa(_tabs, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_tabs, 0, 0);
     lv_obj_set_style_pad_all(_tabs, 0, 0);
@@ -1243,7 +1243,7 @@ void AppRadio::onOpen()
     // (滚动容器会吃掉其区域内的手势, 2026-11-02 教训)。
     _list = lv_obj_create(_scr);
     lv_obj_set_pos(_list, 40, 112);
-    lv_obj_set_size(_list, 660, 528);   // 40..700 右缘贴播放面板 (留 20 缝; 2026-12-15 用户: 取消列表与面板间空白列)
+    lv_obj_set_size(_list, 540, 528);   // 40..580 右缘距面板 20 缝 (2026-12-15 用户: 面板改半屏 640)
     lv_obj_set_style_bg_opa(_list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_list, 0, 0);
     lv_obj_set_style_radius(_list, 0, 0);
@@ -1269,8 +1269,8 @@ void AppRadio::onOpen()
 
     // ── 右: 播放面板(oneapp VU 卡片同款, 主题 card 底 + 描边) ──
     lv_obj_t* panel = lv_obj_create(_scr);
-    lv_obj_set_pos(panel, 720, 28);
-    lv_obj_set_size(panel, 520, 664);
+    lv_obj_set_pos(panel, 600, 28);    // 半屏宽 (640): 600..1240, 列表 40..580 (2026-12-15 用户指定)
+    lv_obj_set_size(panel, 640, 664);
     lv_obj_set_style_bg_color(panel, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(panel, 1, 0);
@@ -1287,7 +1287,7 @@ void AppRadio::onOpen()
 
     // 输出 chip(右上, oneapp「输出:xxx」同款文案): 点开输出选择弹窗
     _out_chip = lv_obj_create(panel);
-    lv_obj_set_pos(_out_chip, 330, 14);
+    lv_obj_set_pos(_out_chip, 450, 14);   // 右缘 -24 (640 宽)
     lv_obj_set_size(_out_chip, 166, 40);
     lv_obj_set_style_radius(_out_chip, 20, 0);
     lv_obj_set_style_bg_color(_out_chip, lv_color_hex(C_CARD_ON), 0);
@@ -1318,7 +1318,7 @@ void AppRadio::onOpen()
     lv_obj_set_style_text_color(_now_name, lv_color_hex(C_TEXT), 0);
     lv_obj_set_pos(_now_name, 24, 64);
     lv_label_set_long_mode(_now_name, LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(_now_name, 472);
+    lv_obj_set_width(_now_name, 592);
 
     // ①ICY 正在播放歌名(20px 副行; 国内台 HLS 无 ICY = 恒空不占眼)
     _now_title = lv_label_create(panel);
@@ -1326,7 +1326,7 @@ void AppRadio::onOpen()
     lv_obj_set_style_text_font(_now_title, zh_font_sm(), 0);
     lv_obj_set_style_text_color(_now_title, lv_color_hex(C_TEXT2), 0);
     lv_label_set_long_mode(_now_title, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(_now_title, 472);
+    lv_obj_set_width(_now_title, 592);
     lv_obj_set_pos(_now_title, 24, 104);
     if (uint32_t sq = s_np_seq.load()) {   // 后台播放中重进: 恢复已取到的歌名
         _np_seen = sq;
@@ -1334,10 +1334,10 @@ void AppRadio::onOpen()
     }
 
     // ── 电平图(oneapp VU 面板同款): 单条带对象绘制事件直绘 ──
-    // 20 根条: track 底 + 琥珀填充 + 峰值帽; 面板内 (24,146) 472×300
+    // 20 根条: track 底 + 琥珀填充 + 峰值帽; 面板内 (24,146) 592×300
     _vu_strip = lv_obj_create(panel);
     lv_obj_set_pos(_vu_strip, 24, 146);
-    lv_obj_set_size(_vu_strip, 472, 300);
+    lv_obj_set_size(_vu_strip, 592, 300);
     lv_obj_set_style_bg_opa(_vu_strip, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_vu_strip, 0, 0);
     lv_obj_set_style_pad_all(_vu_strip, 0, 0);
@@ -1366,11 +1366,11 @@ void AppRadio::onOpen()
         if (icon_out) *icon_out = ic;
         return b;
     };
-    lv_obj_t* prev = mk_btn(105, 482, 70, &lv_font_montserrat_28, LV_SYMBOL_PREV, nullptr);
+    lv_obj_t* prev = mk_btn(165, 482, 70, &lv_font_montserrat_28, LV_SYMBOL_PREV, nullptr);
     lv_obj_add_event_cb(prev, _prevClick_cb, LV_EVENT_CLICKED, this);
-    lv_obj_t* play = mk_btn(205, 464, 110, &lv_font_montserrat_32, LV_SYMBOL_PLAY, &_play_icon);
+    lv_obj_t* play = mk_btn(265, 464, 110, &lv_font_montserrat_32, LV_SYMBOL_PLAY, &_play_icon);
     lv_obj_add_event_cb(play, _playClick_cb, LV_EVENT_CLICKED, this);
-    lv_obj_t* next = mk_btn(345, 482, 70, &lv_font_montserrat_28, LV_SYMBOL_NEXT, nullptr);
+    lv_obj_t* next = mk_btn(405, 482, 70, &lv_font_montserrat_28, LV_SYMBOL_NEXT, nullptr);
     lv_obj_add_event_cb(next, _nextClick_cb, LV_EVENT_CLICKED, this);
 
     lv_obj_t* vl = lv_label_create(panel);
@@ -1381,7 +1381,7 @@ void AppRadio::onOpen()
 
     int vol = xiaozhi_get_speaker_volume();
     _vol_slider = lv_slider_create(panel);
-    lv_obj_set_size(_vol_slider, 300, 14);
+    lv_obj_set_size(_vol_slider, 440, 14);
     lv_obj_set_pos(_vol_slider, 100, 622);
     lv_slider_set_range(_vol_slider, 0, 100);
     lv_slider_set_value(_vol_slider, vol, LV_ANIM_OFF);
@@ -1393,7 +1393,7 @@ void AppRadio::onOpen()
     _vol_lbl = lv_label_create(panel);
     lv_obj_set_style_text_font(_vol_lbl, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(_vol_lbl, lv_color_hex(C_TEXT2), 0);
-    lv_obj_set_pos(_vol_lbl, 416, 616);
+    lv_obj_set_pos(_vol_lbl, 556, 616);
     lv_label_set_text_fmt(_vol_lbl, "%d%%", vol);
 
     // OSD 提示(oneapp osd 同款: 已收藏·xx / 输出:xx, 1.6s 自隐; onRunning 收)
@@ -1434,7 +1434,7 @@ void AppRadio::onOpen()
 
     // 几何版本标记: 从串口确证当前固件的布局参数(排查改了没生效)
     mclog::tagInfo(TAG, "ui-geom: oneapp list=40,112,640x528 row56 tabs_y=58 "
-                        "panel=720,28,520x664 vu=24,146,472x300 btn_y=464 toast_y=250");
+                        "panel=600,28,640x664 vu=24,146,592x300 btn_y=464 toast_y=250");
 
     _startTask();
 }
@@ -1568,8 +1568,10 @@ void AppRadio::_vu_draw_cb(lv_event_t* e)
     lv_draw_rect_dsc_t dsc;
     lv_draw_rect_dsc_init(&dsc);
     dsc.radius = 2;
+    // 条距按条带宽自适应 (面板 520→640 加宽后 20 根条跟着摊开)
+    const int step = (lv_obj_get_width(obj) - 38 - 16) / 19;   // 472→22, 592→28
     for (int i = 0; i < 20; i++) {
-        int x = 19 + i * 22;
+        int x = 19 + i * step;
         // track 底柱(oneapp: 未跳动的柱也占位)
         dsc.bg_opa = LV_OPA_60;
         dsc.bg_color = lv_color_hex(C_TRACK);
@@ -1598,7 +1600,7 @@ void AppRadio::_vu_draw_cb(lv_event_t* e)
         int ph = s_vu_pk[i];
         if (ph < 5) continue;
         lv_area_t a;
-        a.x1 = oc.x1 + 19 + i * 22;
+        a.x1 = oc.x1 + 19 + i * step;
         a.x2 = a.x1 + 15;
         a.y2 = oc.y1 + 290 - ph;
         a.y1 = a.y2 - 1;
