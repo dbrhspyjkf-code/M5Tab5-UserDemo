@@ -1226,14 +1226,14 @@ void AppRadio::onOpen()
     lv_obj_set_style_text_color(_hdr_count, lv_color_hex(C_TEXT2), 0);
     lv_obj_set_pos(_hdr_count, 96, 26);
 
-    _hdr_loc = lv_label_create(_scr);   // 归属地徽标, 右缘对齐列表右边界 x=680
+    _hdr_loc = lv_label_create(_scr);   // 归属地徽标, 右缘对齐列表右边界 x=700
     lv_obj_set_style_text_font(_hdr_loc, zh_font_sm(), 0);
     lv_obj_set_style_text_color(_hdr_loc, lv_color_hex(C_ACCENT), 0);
-    lv_obj_align(_hdr_loc, LV_ALIGN_TOP_RIGHT, -600, 26);
+    lv_obj_align(_hdr_loc, LV_ALIGN_TOP_RIGHT, -580, 26);
 
     _tabs = lv_obj_create(_scr);
     lv_obj_set_pos(_tabs, 40, 58);
-    lv_obj_set_size(_tabs, 520, 48);   // 与右侧播放面板 (VU 卡) 同宽 (2026-12-15 用户指定)
+    lv_obj_set_size(_tabs, 660, 48);   // 40..700, 右缘贴播放面板 (留 20 缝, 2026-12-15 用户: 取消列表与面板间空白列)
     lv_obj_set_style_bg_opa(_tabs, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_tabs, 0, 0);
     lv_obj_set_style_pad_all(_tabs, 0, 0);
@@ -1243,7 +1243,7 @@ void AppRadio::onOpen()
     // (滚动容器会吃掉其区域内的手势, 2026-11-02 教训)。
     _list = lv_obj_create(_scr);
     lv_obj_set_pos(_list, 40, 112);
-    lv_obj_set_size(_list, 520, 528);   // 与右侧播放面板 (VU 卡 520) 同宽 (2026-12-15 用户指定)
+    lv_obj_set_size(_list, 660, 528);   // 40..700 右缘贴播放面板 (留 20 缝; 2026-12-15 用户: 取消列表与面板间空白列)
     lv_obj_set_style_bg_opa(_list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_list, 0, 0);
     lv_obj_set_style_radius(_list, 0, 0);
