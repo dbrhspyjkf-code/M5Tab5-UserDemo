@@ -53,8 +53,9 @@ private:
     static constexpr int SCREEN_H    = 720;
     // 顶栏 (三页签: 自选股/指数/商品, oneapp fin-tabs 同款), 页面内容从其下开始
     static constexpr int HEADER_H    = 56;
-    // 底部信息跑马灯 (oneapp fin-ipo 同款: 指数+新股, 涨红跌绿, 恒速循环)
-    static constexpr int TICKER_H    = 40;
+    // 底部信息跑马灯 (oneapp fin-ipo 同款: 指数+新股, 涨红跌绿, 恒速循环;
+    // 2026-12-15 用户指定加高加大字: 60px + 30px 中文)
+    static constexpr int TICKER_H    = 60;
     // ── 指数看板页: 17 指数 3 分组 (oneapp IDX_GROUPS 同款, 2026-12-15 对齐):
     //    A股 11 / 港股 3 / 美股 3. 卡片 3 行 = 名/价/涨跌, 点击开图.
     struct IndexDef { const char* name; const char* tencent; };  // tencent = qt.gtimg 代码
@@ -175,12 +176,14 @@ private:
 
     // 卡片网格: 自选 4 列, 指数/商品 3 列 (卡更宽). 3 行紧凑卡 (2026-12-15
     // 用户指定: 高度改小, 放 3 行就 ok), 行数随内容数扩展, 纵向滚动容器承载.
+    // 自选页视口 = 720-56(顶栏)-60(跑马灯) = 604, 首行 y28 + 3×(168+24) = 604
+    // → 一屏恰好 3 整行, 第 4 行完整藏在视口外 (不出现截半行, 下拉查看更多).
     static constexpr int GRID_COLS   = 4;
     static constexpr int MAX_CARDS   = 40;
     static constexpr int CARD_W      = 294;
     static constexpr int CARD_H      = 168;
-    static constexpr int GRID_X0     = 28;   // (1280-4*294-3*16)/2
-    static constexpr int GRID_GAP    = 16;
+    static constexpr int GRID_X0     = 28;   // (1280-4*294-3*24)/2
+    static constexpr int GRID_GAP    = 24;
     // 指数/商品页 3 列卡
     static constexpr int IC_W        = 392;
     static constexpr int IC_H        = 168;

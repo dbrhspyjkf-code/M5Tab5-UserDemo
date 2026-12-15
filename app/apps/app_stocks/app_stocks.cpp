@@ -370,7 +370,7 @@ void AppStocks::_ensureCards(int n)
         lv_obj_t* card = lv_obj_create(_stocks_scroll);
         lv_obj_set_size(card, CARD_W, CARD_H);
         lv_obj_set_pos(card, GRID_X0 + col * (CARD_W + GRID_GAP),
-                       12 + row * (CARD_H + GRID_GAP));
+                       28 + row * (CARD_H + GRID_GAP));
         lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
         lv_obj_set_style_radius(card, 18, 0);
         lv_obj_set_style_border_width(card, 0, 0);
@@ -462,7 +462,9 @@ void AppStocks::_ensureCards(int n)
     }
     // 滚动内容高度: 行数 × 行高 + 上下边距; 卡片绝对定位在容器坐标系里,
     // 容器按内容设置滚动范围 (内容不足一屏时自然不滚).
-    lv_obj_set_size(_stocks_scroll, SCREEN_W, SCREEN_H - HEADER_H);
+    // 高度 = 视口整 3 行 (28 + 3×(168+24) = 604 = 屏高-顶栏-跑马灯),
+    // 第 4 行起始于视口外缘 → 不出现截半行 (2026-12-15 用户指定).
+    lv_obj_set_size(_stocks_scroll, SCREEN_W, SCREEN_H - HEADER_H - TICKER_H);
     // 只有卡位数量真的变过才回顶 (增删自选); 5s 行情刷新不再把用户
     // 滚到一半的列表弹回顶部.
     if (n != before) lv_obj_scroll_to_y(_stocks_scroll, 0, LV_ANIM_OFF);
@@ -953,11 +955,11 @@ void AppStocks::_rebuildTicker()
     auto add_seg = [&](const std::pair<std::string, uint32_t>& s) {
         lv_obj_t* l = lv_label_create(_ticker_track);
         lv_label_set_text(l, s.first.c_str());
-        lv_obj_set_style_text_font(l, zh_font_sm(), 0);
+        lv_obj_set_style_text_font(l, zh_font_lg(), 0);   // 2026-12-15 用户指定大字
         lv_obj_set_style_text_color(l, lv_color_hex(s.second), 0);
         lv_obj_align(l, LV_ALIGN_LEFT_MID, cx, 0);
         lv_obj_update_layout(l);              // 立即量宽 (LV_SIZE_CONTENT)
-        cx += lv_obj_get_width(l) + 56;       // 段间距 (oneapp「  · 」留白)
+        cx += lv_obj_get_width(l) + 64;       // 段间距
     };
     for (int copy = 0; copy < 2; copy++)
         for (auto& s : segs) add_seg(s);
@@ -2397,12 +2399,12 @@ void AppStocks::_refreshUiFromItems()
     if (_add_tile) {
         const int slot = n;
         lv_obj_set_pos(_add_tile, GRID_X0 + (slot % GRID_COLS) * (CARD_W + GRID_GAP),
-                       12 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
+                       28 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
     }
     if (_em_tile) {
         const int slot = n + 1;
         lv_obj_set_pos(_em_tile, GRID_X0 + (slot % GRID_COLS) * (CARD_W + GRID_GAP),
-                       12 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
+                       28 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
     }
 }
 
