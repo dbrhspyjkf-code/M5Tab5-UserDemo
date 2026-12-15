@@ -543,8 +543,9 @@ void AppHome::onOpen()
         }, LV_EVENT_LONG_PRESSED, this);
     }
     {   // 05 OrangePi 宽卡 (2026-12-15 用户指定: 与新闻卡同高 143, 负载/磁盘
-        // 不再显示): header + 单行 4 格 = CPU/内存/交换 (阈值变色条) + 温度
-        // (数值按阈值变色, 无条); 健康卡移除后自 y=620 补位到 465
+        // 不再显示): header 行 = OPi · IP · 温度(阈值变色) · 运行时长, 模块行
+        // 3 格 = CPU/内存/交换 (阈值变色条, 原版三列宽格几何防值压标签);
+        // 健康卡移除后自 y=620 补位到 465
         lv_obj_t* card = row_card(465, 143, theme::cur().card[3], theme::cur().border);
 
         _opi_dot = lv_obj_create(card);
@@ -561,10 +562,17 @@ void AppHome::onOpen()
         mk_lbl(card, zh_font_md(), theme::cur().text_hi, "OPi", LV_ALIGN_TOP_LEFT, 46, 14);
         _opi_ip     = mk_lbl(card, zh_font_md(), theme::cur().text_dim, "--", LV_ALIGN_TOP_LEFT, 128, 14);
         _opi_uptime = mk_lbl(card, zh_font_md(), theme::cur().text_dim, "--", LV_ALIGN_TOP_RIGHT, -24, 14);
+        // 温度挂 header 行 IP 右侧 (2026-12-15 用户指定; 阈值变色, 风扇已去)
+        // IP 预留 128..380 (LAN 地址 ≤15 字符), 温度固定 x=400 不与 IP 相接
+        _opi_temp = lv_label_create(card);
+        lv_obj_set_style_text_font(_opi_temp, zh_font_md(), 0);
+        lv_obj_set_style_text_color(_opi_temp, lv_color_hex(theme::cur().ok), 0);
+        lv_label_set_text(_opi_temp, "--℃");
+        lv_obj_set_pos(_opi_temp, 400, 14);
 
         static const char* const MOD_LABELS[3] = {"CPU", "内存", "交换"};
-        static const int CELL_X[4] = {24, 228, 432, 636};   // 844 卡内 4 列均布
-        static const int CELL_W    = 184;
+        static const int CELL_X[3] = {24, 312, 600};   // 844 卡内三列 (68 间隙)
+        static const int CELL_W    = 220;              // 值右对齐, 内存长值不压标签
         auto mod_at = [&](int i) -> OpiModule& {
             OpiModule& m = _opi_mod[i];
             const int x = CELL_X[i], y = 66;
@@ -593,18 +601,6 @@ void AppHome::onOpen()
             return m;
         };
         for (int i = 0; i < 3; i++) mod_at(i);
-
-        // 温度格 (第 4 列): 数值按阈值变色 (风扇状态 2026-10-28 用户要求去掉)
-        lv_obj_t* tl = lv_label_create(card);
-        lv_obj_set_style_text_font(tl, zh_font_md(), 0);
-        lv_obj_set_style_text_color(tl, lv_color_hex(theme::cur().text_dim), 0);
-        lv_label_set_text(tl, "温度");
-        lv_obj_set_pos(tl, CELL_X[3], 66 + 2);
-        _opi_temp = lv_label_create(card);
-        lv_obj_set_style_text_font(_opi_temp, zh_font_md(), 0);
-        lv_obj_set_style_text_color(_opi_temp, lv_color_hex(theme::cur().ok), 0);
-        lv_label_set_text(_opi_temp, "--℃");
-        lv_obj_set_pos(_opi_temp, CELL_X[3] + 76, 66 + 2);
     }
     _last_dash_ms = 0;  // force first fetch on next onRunning tick
     _last_status_ms = 0;
