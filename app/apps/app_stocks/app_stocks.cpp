@@ -87,10 +87,33 @@ static const lv_font_t* stock_row_font()
     return &font;
 }
 
-// 走势图画布: 全屏弹窗 (1280x720), 顶部 64px 标题/切换tab行, 画布铺满其余
-// (与 AppStocks::SCREEN_W/H 一致, 那俩是 private 拿不出来)
-static constexpr int CHART_W = 1280;
-static constexpr int CHART_H = 720 - 64;
+// 走势图画布: 全屏弹窗 (1280x720), 顶部两行 = 8 周期页签行 (y8) + 标题/指标行
+// (y62), 画布从 y=104 铺满其余 (oneapp chart-modal 8 页签同款布局)
+static constexpr int CHART_W   = 1280;
+static constexpr int CHART_TOP = 104;
+static constexpr int CHART_H   = 720 - CHART_TOP;
+
+// 价格位数 (oneapp finFmt 同款): ≥1万 取整, ≥千 1 位小数, 其余 2 位
+static std::string fin_fmt(double v)
+{
+    if (!(v > 0)) return "--";
+    char b[32];
+    if (v >= 10000)      snprintf(b, sizeof b, "%.0f", v);
+    else if (v >= 1000)  snprintf(b, sizeof b, "%.1f", v);
+    else                 snprintf(b, sizeof b, "%.2f", v);
+    return b;
+}
+
+// K线时间标签 (oneapp kDt 同款): 分钟 '202612151430'→'12/15 14:30';
+// 日/周 '2026-12-15'→'26-12-15'; 月 '2026-12'→'26-12'
+static std::string kdt_label(const std::string& d)
+{
+    if (d.size() == 12)
+        return d.substr(4, 2) + "/" + d.substr(6, 2) + " " +
+               d.substr(8, 2) + ":" + d.substr(10, 2);
+    if (d.size() >= 7) return d.substr(2);
+    return d;
+}
 
 // 单调毫秒时钟 (两平台通用)
 static int64_t mono_ms()
@@ -232,16 +255,16 @@ void AppStocks::onRunning()
     if (_em_add_ready.exchange(false)) {
         _applyEmAddResult();            // 单只推送东财结果 (toast)
     }
-    // 指数页在前台时 60s 刷新
+    // 指数页在前台时 15s 刷新 (oneapp idxTimer 同款节奏)
     if (_page == 1 && _scr && lv_screen_active() == _scr) {
-        if (_last_index_ms == 0 || mono_ms() - _last_index_ms >= 60000) {
+        if (_last_index_ms == 0 || mono_ms() - _last_index_ms >= INDEX_INTERVAL_MS) {
             _last_index_ms = mono_ms();
             _fetchIndicesAsync();
         }
     }
-    // 商品页在前台时 60s 刷新 (外盘全天交易, 无需交易时段判断)
+    // 商品页在前台时 30s 刷新 (oneapp cmdTimer 同款; 外盘全天交易, 无需交易时段判断)
     if (_page == 2 && _scr && lv_screen_active() == _scr) {
-        if (_last_commod_ms == 0 || mono_ms() - _last_commod_ms >= 60000) {
+        if (_last_commod_ms == 0 || mono_ms() - _last_commod_ms >= CMD_INTERVAL_MS) {
             _last_commod_ms = mono_ms();
             _fetchCommodAsync();
         }
@@ -312,7 +335,7 @@ void AppStocks::_teardownHardware()
     _app_open.store(false);
 }
 
-// 指数卡片长按 → 走势图 (行情未到时标题只带名称+代码)
+// 指数卡片点按 → 走势图 (oneapp ENTER 同款; 行情未到时标题只带名称+代码)
 void AppStocks::_openIndexChart(int i)
 {
     // 标题固定部分只放名称+代码; 现价/涨跌/指标由 worker 从 qt 节点取, 进跑马灯
@@ -323,29 +346,6 @@ void AppStocks::_openIndexChart(int i)
     std::string tencent = kIndices[i].tencent;
     if (tencent.rfind("r_", 0) == 0) tencent.erase(0, 2);
     _openChart(title, tencent);
-}
-
-// 卡片描边闪烁 160ms 后执行 open (长按反馈, 用户要求"闪烁一下再打开").
-// 闪烁走 outline 而非 bg: 卡底是按涨跌幅度动态重刷的渐变色, 快照恢复会把它
-// 覆盖成中性底 (2026-10-27 实锤: 开图后卡片"回不去原色"). 一次性定时器自毁.
-void AppStocks::_flashCardThen(lv_obj_t* card, uint32_t flash_col,
-                               std::function<void()> open)
-{
-    if (!card) return;
-    struct Ctx {
-        lv_obj_t* card;
-        std::function<void()> open;
-    };
-    auto* ctx = new Ctx{card, std::move(open)};
-    lv_obj_set_style_outline_color(card, lv_color_hex(flash_col), 0);
-    lv_obj_set_style_outline_width(card, 6, 0);
-    lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
-        auto* c = static_cast<Ctx*>(lv_timer_get_user_data(t));
-        lv_obj_set_style_outline_width(c->card, 0, 0);
-        c->open();
-        lv_timer_del(t);
-        delete c;
-    }, 160, ctx);
 }
 
 // 按需创建卡位到滚动容器 (n = 目标数量). 只增不减, 多余卡位在刷新时隐藏.
@@ -362,7 +362,7 @@ void AppStocks::_ensureCards(int n)
         lv_obj_t* card = lv_obj_create(_stocks_scroll);
         lv_obj_set_size(card, CARD_W, CARD_H);
         lv_obj_set_pos(card, GRID_X0 + col * (CARD_W + GRID_GAP),
-                       24 + row * (CARD_H + GRID_GAP));
+                       12 + row * (CARD_H + GRID_GAP));
         lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
         lv_obj_set_style_radius(card, 18, 0);
         lv_obj_set_style_border_width(card, 0, 0);
@@ -371,21 +371,61 @@ void AppStocks::_ensureCards(int n)
         lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(card, (void*)(intptr_t)-1);   // 尚未绑定数据
-        // 长按 0.5s 开走势图 (用户要求: 闪烁一下再打开; 短按无动作,
-        // 避免误触 + 与翻页拨动共存). indev 长按阈值在 _installSwipeGesture 设 500ms.
+        // 交互对齐 oneapp (2026-12-15): 点卡开走势图 (oneapp ENTER), 长按
+        // 0.5s 进删除确认态 (oneapp finDelTimer 同款: 红描边, 再点同一张卡
+        // 确认删, 点其它卡取消; _del_suppress 吃掉长按抬起时的 CLICKED).
+        // indev 长按阈值在 _installSwipeGesture 设 500ms.
         lv_obj_add_event_cb(card, [](lv_event_t* e) {
             auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
-            const int idx = (int)(intptr_t)lv_obj_get_user_data(
-                lv_event_get_current_target_obj(e));
-            float chg = 0;   // 闪烁色按涨跌方向: 涨红/跌绿 (与卡片渐变同语义)
+            lv_obj_t* card = lv_event_get_current_target_obj(e);
+            if (self->_del_suppress) { self->_del_suppress = false; return; }
+            const int idx = (int)(intptr_t)lv_obj_get_user_data(card);
+            // 翻页拨动的抬起落卡会被当 CLICKED → 位移判据排除 (与 _showDetail 同款)
+            if (lv_indev_t* indev = lv_indev_active()) {
+                lv_point_t p;
+                lv_indev_get_point(indev, &p);
+                const int dx = p.x - self->_touch_start.x;
+                const int dy = p.y - self->_touch_start.y;
+                if (abs(dx) > 90 && abs(dx) > abs(dy) * 2) return;
+            }
+            if (self->_del_pending_card == card) {   // 再点同一张卡 → 确认删除
+                std::string code;
+                {
+                    std::lock_guard<std::mutex> lk(self->_items_mu);
+                    if (idx >= 0 && idx < (int)self->_items.size())
+                        code = self->_items[idx].code;
+                }
+                self->_clearDelPending();
+                if (!code.empty()) {
+                    auto* ctx = new WatchDelCtx{self, code};
+                    lv_async_call([](void* u) {
+                        auto* c = static_cast<WatchDelCtx*>(u);
+                        if (c->app->_scr) c->app->_deleteWatchItem(c->code);
+                        delete c;
+                    }, ctx);
+                }
+                return;
+            }
+            self->_clearDelPending();
+            self->_showDetail(idx);
+        }, LV_EVENT_CLICKED, this);
+        lv_obj_add_event_cb(card, [](lv_event_t* e) {
+            auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
+            lv_obj_t* card = lv_event_get_current_target_obj(e);
+            const int idx = (int)(intptr_t)lv_obj_get_user_data(card);
+            std::string name;
             {
                 std::lock_guard<std::mutex> lk(self->_items_mu);
-                if (idx >= 0 && idx < (int)self->_items.size())
-                    chg = self->_items[idx].chg;
+                if (idx < 0 || idx >= (int)self->_items.size()) return;
+                name = self->_items[idx].name;
             }
-            self->_flashCardThen(lv_event_get_current_target_obj(e),
-                                 self->_chgColor(chg),
-                                 [self, idx]() { self->_showDetail(idx); });
+            self->_clearDelPending();
+            self->_del_pending_card = card;
+            self->_del_pending_idx = idx;
+            self->_del_suppress = true;
+            lv_obj_set_style_outline_color(card, lv_color_hex(self->C_UP()), 0);
+            lv_obj_set_style_outline_width(card, 6, 0);
+            self->_toast("再点一次删除「" + name + "」", self->C_UP());
         }, LV_EVENT_LONG_PRESSED, this);
 
         lv_obj_t* name = lv_label_create(card);
@@ -400,34 +440,24 @@ void AppStocks::_ensureCards(int n)
         lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
         lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 66);
 
+        // 涨跌额+涨跌幅合并一行 (oneapp fchg 同款: 「+x.xx  +y.yy%」)
         lv_obj_t* chg = lv_label_create(card);
         lv_label_set_text(chg, "");
         lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
         lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
         lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 124);
 
-        // 涨跌额 (24px, 略淡一档)
-        lv_obj_t* amt = lv_label_create(card);
-        lv_label_set_text(amt, "");
-        lv_obj_set_style_text_font(amt, &lv_font_montserrat_24, 0);
-        lv_obj_set_style_text_color(amt, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(amt, LV_ALIGN_TOP_MID, 0, 166);
-
         _cards.push_back(card);
         _card_name.push_back(name);
         _card_price.push_back(price);
         _card_chg.push_back(chg);
-        _card_amt.push_back(amt);
     }
     // 滚动内容高度: 行数 × 行高 + 上下边距; 卡片绝对定位在容器坐标系里,
     // 容器按内容设置滚动范围 (内容不足一屏时自然不滚).
-    const int rows = (n + GRID_COLS - 1) / GRID_COLS;
-    const int content_h = 24 + rows * (CARD_H + GRID_GAP);
-    lv_obj_set_size(_stocks_scroll, SCREEN_W, SCREEN_H);
+    lv_obj_set_size(_stocks_scroll, SCREEN_W, SCREEN_H - HEADER_H);
     // 只有卡位数量真的变过才回顶 (增删自选); 5s 行情刷新不再把用户
     // 滚到一半的列表弹回顶部.
     if (n != before) lv_obj_scroll_to_y(_stocks_scroll, 0, LV_ANIM_OFF);
-    (void)content_h;  // LVGL 自适应子对象范围 (cards 是容器子对象, 滚动范围自动)
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -440,6 +470,18 @@ uint32_t AppStocks::_chgColor(float chg)
     return C_FLAT();
 }
 
+// 退出自选卡删除确认态 (oneapp finClearDel 同款): 清红描边 + 复位旗标.
+// 只在 UI 线程调用, 卡位对象必活 (刷新/切卡路径); 屏销毁走 _destroyUi 直清指针.
+void AppStocks::_clearDelPending()
+{
+    _del_suppress = false;
+    if (_del_pending_card) {
+        lv_obj_set_style_outline_width(_del_pending_card, 0, 0);
+        _del_pending_card = nullptr;
+    }
+    _del_pending_idx = -1;
+}
+
 // ════════════════════════════════════════════════════════════════════════════
 //  UI
 // ════════════════════════════════════════════════════════════════════════════
@@ -450,6 +492,35 @@ void AppStocks::_buildUi()
     _scr = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(_scr, lv_color_hex(C_BG()), 0);
     lv_obj_clear_flag(_scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    // ── 顶栏三页签 (oneapp fin-tabs 同款: 自选股/指数/商品; 左右拨切页保留,
+    //    页签可点, 选中态 accent 底白字) ──
+    {
+        const char* tab_names[3] = {"自选股", "指数", "商品"};
+        for (int i = 0; i < 3; i++) {
+            lv_obj_t* btn = lv_button_create(_scr);
+            lv_obj_set_size(btn, 190, 44);
+            lv_obj_set_pos(btn, 16 + i * (190 + 14), 6);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(0x33363A), 0);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().accent),
+                                      LV_STATE_CHECKED);
+            lv_obj_set_style_text_color(btn, lv_color_hex(C_DIM()), 0);
+            lv_obj_set_style_text_color(btn, lv_color_hex(0xFFFFFF), LV_STATE_CHECKED);
+            lv_obj_set_style_radius(btn, 10, 0);
+            lv_obj_add_flag(btn, LV_OBJ_FLAG_CHECKABLE);
+            lv_obj_set_user_data(btn, (void*)(intptr_t)i);
+            lv_obj_add_event_cb(btn, [](lv_event_t* e) {
+                auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
+                self->_setPage((int)(intptr_t)lv_obj_get_user_data(
+                    lv_event_get_current_target_obj(e)));
+            }, LV_EVENT_CLICKED, this);
+            lv_obj_t* lbl = lv_label_create(btn);
+            lv_label_set_text(lbl, tab_names[i]);
+            lv_obj_set_style_text_font(lbl, zh_font_lg(), 0);
+            lv_obj_center(lbl);
+            _page_tab_btn[i] = btn;
+        }
+    }
 
     // 三页容器: 0=自选股 1=指数看板 2=大宗商品·加密货币 (左右拨切换, _setPage)
     _stocks_page = lv_obj_create(_scr);
@@ -464,8 +535,8 @@ void AppStocks::_buildUi()
     // 纵向滚动容器承载: 行数随持仓数动态扩展, 超过一屏上下拨滚动查看;
     // 滚动发生在本容器, 切页/退出走全局 indev 手势 (方向不同, 互不冲突).
     _stocks_scroll = lv_obj_create(_stocks_page);
-    lv_obj_set_size(_stocks_scroll, SCREEN_W, SCREEN_H);
-    lv_obj_set_pos(_stocks_scroll, 0, 0);
+    lv_obj_set_size(_stocks_scroll, SCREEN_W, SCREEN_H - HEADER_H);
+    lv_obj_set_pos(_stocks_scroll, 0, HEADER_H);
     lv_obj_set_style_bg_opa(_stocks_scroll, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_stocks_scroll, 0, 0);
     lv_obj_set_style_pad_all(_stocks_scroll, 0, 0);
@@ -474,11 +545,11 @@ void AppStocks::_buildUi()
 
     // 空列表提示 (全部删光时显示; 平时隐藏)
     _empty_label = lv_label_create(_stocks_page);
-    lv_label_set_text(_empty_label, "暂无自选股\n左上角可添加 / 同步东财");
+    lv_label_set_text(_empty_label, "暂无自选股\n拉到列表底部点「添加自选股」");
     lv_obj_set_style_text_font(_empty_label, zh_font_lg(), 0);
     lv_obj_set_style_text_color(_empty_label, lv_color_hex(C_DIM()), 0);
     lv_obj_set_style_text_align(_empty_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(_empty_label, LV_ALIGN_TOP_MID, 0, 220);
+    lv_obj_align(_empty_label, LV_ALIGN_TOP_MID, 0, 280);
     lv_obj_add_flag(_empty_label, LV_OBJ_FLAG_HIDDEN);
 
     // 「+ 添加自选股」卡位常驻首格 (oneapp 的 n 添加键 → 触摸卡位).
@@ -554,7 +625,8 @@ void AppStocks::_buildUi()
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  指数看板 (2026-10-27): 9 指数 3×3 卡片, qt.gtimg.cn 实时接口一次拉全
+//  指数看板: 17 指数 3 分组 (A股/港股/美股, oneapp IDX_GROUPS 同款), 3 列卡
+//  纵向滚动, qt.gtimg.cn 一次拉全; 卡片第 4 行副行 = 开/高/低 (oneapp idxSub)
 // ════════════════════════════════════════════════════════════════════════════
 void AppStocks::_buildIndexPage()
 {
@@ -566,64 +638,97 @@ void AppStocks::_buildIndexPage()
     lv_obj_set_style_pad_all(_index_page, 0, 0);
     lv_obj_clear_flag(_index_page, LV_OBJ_FLAG_SCROLLABLE);
 
-    constexpr int IC_W = 392, IC_H = 214, IG_X = 20, IG_Y = 18, IG_M = 32;
-    for (int i = 0; i < 9; i++) {
-        const int col = i % 3, row = i / 3;
-        lv_obj_t* card = lv_obj_create(_index_page);
-        lv_obj_set_size(card, IC_W, IC_H);
-        lv_obj_set_pos(card, IG_M + col * (IC_W + IG_X), 20 + row * (IC_H + IG_Y));
-        lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
-        lv_obj_set_style_radius(card, 18, 0);
-        lv_obj_set_style_border_width(card, 0, 0);
-        lv_obj_set_style_pad_all(card, 0, 0);
-        lv_obj_set_style_shadow_width(card, 0, 0);
-        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-        // 长按 0.5s 开指数走势图 (与个股一致: 闪烁一下再打开; 短按无动作)
-        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_user_data(card, (void*)(intptr_t)i);
-        lv_obj_add_event_cb(card, [](lv_event_t* e) {
-            auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
-            const int i = (int)(intptr_t)lv_obj_get_user_data(
-                lv_event_get_current_target_obj(e));
-            float chg = 0;   // 闪烁色按涨跌方向
-            {
-                std::lock_guard<std::mutex> lk(self->_index_mu);
-                chg = self->_index_quotes[i].chg_pct;
-            }
-            self->_flashCardThen(lv_event_get_current_target_obj(e),
-                                 self->_chgColor(chg),
-                                 [self, i]() { self->_openIndexChart(i); });
-        }, LV_EVENT_LONG_PRESSED, this);
+    // 17 卡超一屏 → 纵向滚动容器承载 (清 SCROLL_ELASTIC 防底缘上拨被误判为
+    // 滚动 — commod 页同款铁律)
+    _index_scroll = lv_obj_create(_index_page);
+    lv_obj_set_size(_index_scroll, SCREEN_W, SCREEN_H - HEADER_H);
+    lv_obj_set_pos(_index_scroll, 0, HEADER_H);
+    lv_obj_set_style_bg_opa(_index_scroll, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(_index_scroll, 0, 0);
+    lv_obj_set_style_pad_all(_index_scroll, 0, 0);
+    lv_obj_set_scroll_dir(_index_scroll, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(_index_scroll, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_clear_flag(_index_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
 
-        lv_obj_t* name = lv_label_create(card);
-        lv_label_set_text(name, kIndices[i].name);
-        lv_obj_set_style_text_font(name, zh_font_lg(), 0);
-        lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
-        lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 22);
+    int yc = 8;   // 分组标题/卡片行的 y 游标 (滚动容器坐标系)
+    for (const auto& grp : kIndexGroups) {
+        lv_obj_t* sec = lv_label_create(_index_scroll);
+        lv_label_set_text(sec, grp.name);
+        lv_obj_set_style_text_font(sec, zh_font_lg(), 0);
+        lv_obj_set_style_text_color(sec, lv_color_hex(theme::cur().accent), 0);
+        lv_obj_set_pos(sec, IC_X0 + 4, yc);
+        yc += SEC_H;
+        for (int j = 0; j < grp.count; j++) {
+            const int i = grp.first + j;
+            const int col = j % IC_COLS, row = j / IC_COLS;
+            lv_obj_t* card = lv_obj_create(_index_scroll);
+            lv_obj_set_size(card, IC_W, IC_H);
+            lv_obj_set_pos(card, IC_X0 + col * (IC_W + IC_GAP_X),
+                           yc + row * (IC_H + IC_GAP_Y));
+            lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
+            lv_obj_set_style_radius(card, 18, 0);
+            lv_obj_set_style_border_width(card, 0, 0);
+            lv_obj_set_style_pad_all(card, 0, 0);
+            lv_obj_set_style_shadow_width(card, 0, 0);
+            lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+            // 点卡开指数走势图 (oneapp ENTER 同款; 拨页抬起落卡的误触由
+            // 位移判据排除, 与自选卡同款)
+            lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_user_data(card, (void*)(intptr_t)i);
+            lv_obj_add_event_cb(card, [](lv_event_t* e) {
+                auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
+                const int i = (int)(intptr_t)lv_obj_get_user_data(
+                    lv_event_get_current_target_obj(e));
+                if (lv_indev_t* indev = lv_indev_active()) {
+                    lv_point_t p;
+                    lv_indev_get_point(indev, &p);
+                    const int dx = p.x - self->_touch_start.x;
+                    const int dy = p.y - self->_touch_start.y;
+                    if (abs(dx) > 90 && abs(dx) > abs(dy) * 2) return;
+                }
+                self->_openIndexChart(i);
+            }, LV_EVENT_CLICKED, this);
 
-        lv_obj_t* price = lv_label_create(card);
-        lv_label_set_text(price, "--");
-        lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
-        lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 70);
+            lv_obj_t* name = lv_label_create(card);
+            lv_label_set_text(name, kIndices[i].name);
+            lv_obj_set_style_text_font(name, zh_font_lg(), 0);
+            lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
+            lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 16);
 
-        lv_obj_t* amt = lv_label_create(card);
-        lv_label_set_text(amt, "");
-        lv_obj_set_style_text_font(amt, &lv_font_montserrat_30, 0);
-        lv_obj_set_style_text_color(amt, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(amt, LV_ALIGN_TOP_MID, 0, 120);
+            // 右上角 A股成交额 (oneapp idxSub 的「额」挪到标题行, 卡宽放不下第5段)
+            lv_obj_t* amt = lv_label_create(card);
+            lv_label_set_text(amt, "");
+            lv_obj_set_style_text_font(amt, zh_font_sm(), 0);
+            lv_obj_set_style_text_color(amt, lv_color_hex(C_DIM()), 0);
+            lv_obj_align(amt, LV_ALIGN_TOP_RIGHT, -20, 22);
 
-        lv_obj_t* pct = lv_label_create(card);
-        lv_label_set_text(pct, "");
-        lv_obj_set_style_text_font(pct, &lv_font_montserrat_30, 0);
-        lv_obj_set_style_text_color(pct, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(pct, LV_ALIGN_TOP_MID, 0, 162);
+            lv_obj_t* price = lv_label_create(card);
+            lv_label_set_text(price, "--");
+            lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
+            lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
+            lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 64);
 
-        _index_cards[i] = card;
-        _index_name[i]  = name;
-        _index_price[i] = price;
-        _index_amt[i]   = amt;
-        _index_pct[i]   = pct;
+            lv_obj_t* chg = lv_label_create(card);
+            lv_label_set_text(chg, "");
+            lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
+            lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
+            lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 116);
+
+            lv_obj_t* sub = lv_label_create(card);
+            lv_label_set_text(sub, "");
+            lv_obj_set_style_text_font(sub, zh_font_sm(), 0);   // 「开/高/低」需中文字形
+            lv_obj_set_style_text_color(sub, lv_color_hex(C_DIM()), 0);
+            lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 162);
+
+            _index_cards[i] = card;
+            _index_name[i]  = name;
+            _index_price[i] = price;
+            _index_chg[i]   = chg;
+            _index_sub[i]   = sub;
+            _index_amt[i]   = amt;
+        }
+        const int rows = (grp.count + IC_COLS - 1) / IC_COLS;
+        yc += rows * (IC_H + IC_GAP_Y) + 6;
     }
 }
 
@@ -632,13 +737,18 @@ void AppStocks::_setPage(int page)
     // 横向拨动由 GESTURE (快速甩动, 拨动中途触发) 与 RELEASED 位移 (慢速拨动,
     // 抬起触发) 双轨判据承载: 同一次快速拨动两轨都会命中, 500ms 内只认第一次,
     // 否则翻过去又翻回来 (2026-10-27 实锤: 看得到对页、松手弹回).
-    // 否则翻过去又翻回来 (2026-10-27 实锤: 看得到对页、松手弹回).
     // 去重只拦「翻页」; 摆位始终执行 (构建首调 _page 未变也要把两页摆到位).
     if (page != _page) {
         const int64_t now = mono_ms();
         if (now - _last_flip_ms < 500) return;
         _last_flip_ms = now;
         _page = page;
+    }
+    // 顶栏页签选中态同步 (点页签与左右拨都走这里)
+    for (int i = 0; i < 3; i++) {
+        if (!_page_tab_btn[i]) continue;
+        if (i == page) lv_obj_add_state(_page_tab_btn[i], LV_STATE_CHECKED);
+        else           lv_obj_clear_state(_page_tab_btn[i], LV_STATE_CHECKED);
     }
     if (!_scr || !_stocks_page || !_index_page || !_commod_page) return;
     // 三页通用摆位: 每页 x = (页序 - 当前页) * SCREEN_W
@@ -654,23 +764,27 @@ void AppStocks::_setPage(int page)
 // GBK → UTF-8 这里不需要: qt.gtimg 返回的字段只取数字, 名字用本地 kIndices 表
 void AppStocks::_indexFetchWorker()
 {
-    auto resp = GetHAL()->httpGet(
-        "https://qt.gtimg.cn/q=sh000001,sz399001,sz399006,sh000688,sh000300,"
-        "r_hkHSI,usDJI,usIXIC,usINX");
-    IndexQuote quotes[9];
+    std::string url = "https://qt.gtimg.cn/q=";
+    for (int i = 0; i < 17; i++) {
+        if (i) url += ',';
+        url += kIndices[i].tencent;
+    }
+    auto resp = GetHAL()->httpGet(url);
+    IndexQuote quotes[17];
     bool any = false;
     if (resp.ok) {
-        // 返回体: v_sh000001="..."; v_sz399001="..."; …  GBK 编码但只解析 ASCII 字段
+        // 返回体: v_sh000001="..."; …  GBK 编码但只解析 ASCII 字段
+        // 字段: [3]现价 [4]昨收 [5]开 [31]涨跌额 [32]涨跌幅 [33]高 [34]低
+        //       [37]成交额(万元, 仅 A 股指数可靠; 港美口径不一只对 sh/sz/bj 显示)
         size_t pos = 0;
         int idx = 0;
-        while (idx < 9) {
+        while (idx < 17) {
             const std::string key = "v_" + std::string(kIndices[idx].tencent) + "=\"";
             const size_t p = resp.body.find(key, pos);
             if (p == std::string::npos) { idx++; continue; }
             const size_t v0 = p + key.size();
             const size_t v1 = resp.body.find('"', v0);
             if (v1 == std::string::npos) break;
-            // 字段: [3]=现价 [4]=昨收 [31]=涨跌额 [32]=涨跌幅
             auto field = [&](int n) -> std::string {
                 size_t f = v0;
                 for (int k = 0; k < n; k++) {
@@ -683,10 +797,18 @@ void AppStocks::_indexFetchWorker()
                 return resp.body.substr(f, e - f);
             };
             try {
-                quotes[idx].price   = std::stof(field(3));
-                const float prev    = std::stof(field(4));
-                quotes[idx].chg_amt = std::stof(field(31));
-                quotes[idx].chg_pct = std::stof(field(32));
+                auto num = [&](int n) {
+                    const std::string s = field(n);
+                    return s.empty() ? 0.f : std::stof(s);
+                };
+                quotes[idx].price   = num(3);
+                const float prev    = num(4);
+                quotes[idx].open    = num(5);
+                quotes[idx].chg_amt = num(31);
+                quotes[idx].chg_pct = num(32);
+                quotes[idx].high    = num(33);
+                quotes[idx].low     = num(34);
+                quotes[idx].amount  = num(37);
                 quotes[idx].ok      = quotes[idx].price > 0 && prev > 0;
                 any = any || quotes[idx].ok;
             } catch (...) {}
@@ -696,7 +818,7 @@ void AppStocks::_indexFetchWorker()
     }
     {
         std::lock_guard<std::mutex> lk(_index_mu);
-        for (int i = 0; i < 9; i++) _index_quotes[i] = quotes[i];
+        for (int i = 0; i < 17; i++) _index_quotes[i] = quotes[i];
     }
     _index_ready.store(any);
 }
@@ -704,23 +826,26 @@ void AppStocks::_indexFetchWorker()
 void AppStocks::_applyIndices()
 {
     LvglLockGuard lock;
-    IndexQuote q[9];
+    IndexQuote q[17];
     {
         std::lock_guard<std::mutex> lk(_index_mu);
-        for (int i = 0; i < 9; i++) q[i] = _index_quotes[i];
+        for (int i = 0; i < 17; i++) q[i] = _index_quotes[i];
     }
     // 渐变端点: 本页可见指数中的最大涨幅/最大跌幅 (同自选股卡片设计)
     float max_chg = 0, min_chg = 0;
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 17; i++) {
         if (!q[i].ok) continue;
         max_chg = q[i].chg_pct > max_chg ? q[i].chg_pct : max_chg;
         min_chg = q[i].chg_pct < min_chg ? q[i].chg_pct : min_chg;
     }
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 17; i++) {
         if (!_index_cards[i]) continue;
         if (!q[i].ok) {
             lv_obj_set_style_text_color(_index_price[i], lv_color_hex(C_DIM()), 0);
             lv_label_set_text(_index_price[i], "--");
+            lv_label_set_text(_index_chg[i], "");
+            lv_label_set_text(_index_sub[i], "");
+            lv_label_set_text(_index_amt[i], "");
             continue;
         }
         const bool up = q[i].chg_pct > 0.005f, down = q[i].chg_pct < -0.005f;
@@ -741,16 +866,28 @@ void AppStocks::_applyIndices()
         lv_obj_set_style_bg_color(_index_cards[i], lv_color_hex(bg), 0);
         lv_obj_set_style_text_color(_index_name[i],  lv_color_hex(fg2), 0);
         lv_obj_set_style_text_color(_index_price[i], lv_color_hex(fg), 0);
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%.2f", q[i].price);
-        lv_label_set_text(_index_price[i], buf);
-        // %+.2f 自带符号: 涨 +x.xx / 跌 -x.xx, 无需前缀
-        snprintf(buf, sizeof(buf), "%+.2f", q[i].chg_amt);
-        lv_label_set_text(_index_amt[i], buf);
-        snprintf(buf, sizeof(buf), "%+.2f%%", q[i].chg_pct);
-        lv_label_set_text(_index_pct[i], buf);
-        lv_obj_set_style_text_color(_index_amt[i], lv_color_hex(fg), 0);
-        lv_obj_set_style_text_color(_index_pct[i],  lv_color_hex(fg2), 0);
+        lv_label_set_text(_index_price[i], fin_fmt(q[i].price).c_str());
+        // 「+x.xx  +y.yy%」合并一行 (oneapp fchg 同款); %+.2f 自带符号
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%+.2f  %+.2f%%", q[i].chg_amt, q[i].chg_pct);
+        lv_label_set_text(_index_chg[i], buf);
+        lv_obj_set_style_text_color(_index_chg[i], lv_color_hex(fg), 0);
+        // 副行: 开/高/低 (oneapp idxSub 同款)
+        snprintf(buf, sizeof(buf), "开 %s · 高 %s · 低 %s",
+                 fin_fmt(q[i].open).c_str(), fin_fmt(q[i].high).c_str(),
+                 fin_fmt(q[i].low).c_str());
+        lv_label_set_text(_index_sub[i], buf);
+        lv_obj_set_style_text_color(_index_sub[i], lv_color_hex(fg2), 0);
+        // A股成交额: f[37] 万元 → 万亿/亿自适应 (港美不显示, 口径不一)
+        if (q[i].amount > 0 && i < kIndexGroups[0].first + kIndexGroups[0].count) {
+            const double a = q[i].amount;
+            if (a >= 1e8) snprintf(buf, sizeof(buf), "额 %.2f万亿", a / 1e8);
+            else          snprintf(buf, sizeof(buf), "额 %.0f亿", a / 1e4);
+            lv_label_set_text(_index_amt[i], buf);
+        } else {
+            lv_label_set_text(_index_amt[i], "");
+        }
+        lv_obj_set_style_text_color(_index_amt[i], lv_color_hex(fg2), 0);
     }
 }
 
@@ -760,8 +897,9 @@ void AppStocks::_fetchIndicesAsync()
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  大宗商品 · 加密货币页 (2026-11-05): 10 卡 3×4, 腾讯外盘一次拉 9 代码 +
-//  gate.io 直连拿比特币; 涨跌渐变上色与指数卡同款
+//  大宗商品 · 加密货币页: 23 项 5 分组 (贵金属/基本金属/能源/农产品/加密货币,
+//  oneapp CMD_GROUPS 同款), 腾讯 hf_ 外盘一次拉全 + gate.io 直连币价;
+//  涨跌渐变上色与指数卡同款; 无二级页 (纯行情卡)
 // ════════════════════════════════════════════════════════════════════════════
 void AppStocks::_buildCommodPage()
 {
@@ -773,11 +911,11 @@ void AppStocks::_buildCommodPage()
     lv_obj_set_style_pad_all(_commod_page, 0, 0);
     lv_obj_clear_flag(_commod_page, LV_OBJ_FLAG_SCROLLABLE);
 
-    // 4 行卡片超一屏 → 纵向滚动容器承载 (切页/退出走全局 indev 手势, 互不冲突;
+    // 23 卡 5 分组超一屏 → 纵向滚动容器承载 (切页/退出走全局 indev 手势, 互不冲突;
     // 清 SCROLL_ELASTIC 防底缘上拨被误判为滚动 — gallery/idea 同款铁律)
     _commod_scroll = lv_obj_create(_commod_page);
-    lv_obj_set_size(_commod_scroll, SCREEN_W, SCREEN_H);
-    lv_obj_set_pos(_commod_scroll, 0, 0);
+    lv_obj_set_size(_commod_scroll, SCREEN_W, SCREEN_H - HEADER_H);
+    lv_obj_set_pos(_commod_scroll, 0, HEADER_H);
     lv_obj_set_style_bg_opa(_commod_scroll, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_commod_scroll, 0, 0);
     lv_obj_set_style_pad_all(_commod_scroll, 0, 0);
@@ -785,57 +923,70 @@ void AppStocks::_buildCommodPage()
     lv_obj_set_scrollbar_mode(_commod_scroll, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_clear_flag(_commod_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
 
-    constexpr int IC_W = 392, IC_H = 214, IG_X = 20, IG_Y = 18, IG_M = 32;
-    for (int i = 0; i < 10; i++) {
-        const int col = i % 3, row = i / 3;
-        lv_obj_t* card = lv_obj_create(_commod_scroll);
-        lv_obj_set_size(card, IC_W, IC_H);
-        lv_obj_set_pos(card, IG_M + col * (IC_W + IG_X), 20 + row * (IC_H + IG_Y));
-        lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
-        lv_obj_set_style_radius(card, 18, 0);
-        lv_obj_set_style_border_width(card, 0, 0);
-        lv_obj_set_style_pad_all(card, 0, 0);
-        lv_obj_set_style_shadow_width(card, 0, 0);
-        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(card, LV_OBJ_FLAG_CLICKABLE);   // 无二级页 (纯行情卡)
+    int yc = 8;   // 分组标题/卡片行的 y 游标 (指数页同款布局)
+    for (const auto& grp : kCommodGroups) {
+        lv_obj_t* sec = lv_label_create(_commod_scroll);
+        lv_label_set_text(sec, grp.name);
+        lv_obj_set_style_text_font(sec, zh_font_lg(), 0);
+        lv_obj_set_style_text_color(sec, lv_color_hex(theme::cur().accent), 0);
+        lv_obj_set_pos(sec, IC_X0 + 4, yc);
+        yc += SEC_H;
+        for (int j = 0; j < grp.count; j++) {
+            const int i = grp.first + j;
+            const int col = j % IC_COLS, row = j / IC_COLS;
+            lv_obj_t* card = lv_obj_create(_commod_scroll);
+            lv_obj_set_size(card, IC_W, IC_H);
+            lv_obj_set_pos(card, IC_X0 + col * (IC_W + IC_GAP_X),
+                           yc + row * (IC_H + IC_GAP_Y));
+            lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
+            lv_obj_set_style_radius(card, 18, 0);
+            lv_obj_set_style_border_width(card, 0, 0);
+            lv_obj_set_style_pad_all(card, 0, 0);
+            lv_obj_set_style_shadow_width(card, 0, 0);
+            lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_clear_flag(card, LV_OBJ_FLAG_CLICKABLE);   // 无二级页 (纯行情卡)
 
-        // 名称 (左上) + 单位 (右上小字)
-        lv_obj_t* name = lv_label_create(card);
-        lv_label_set_text(name, kCommods[i].name);
-        lv_obj_set_style_text_font(name, zh_font_lg(), 0);
-        lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
-        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 18);
+            // 名称 (左上) + 单位 (右上小字)
+            lv_obj_t* name = lv_label_create(card);
+            lv_label_set_text(name, kCommods[i].name);
+            lv_obj_set_style_text_font(name, zh_font_lg(), 0);
+            lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
+            lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 16);
 
-        lv_obj_t* unit = lv_label_create(card);
-        lv_label_set_text(unit, kCommods[i].unit);
-        lv_obj_set_style_text_font(unit, zh_font_sm(), 0);   // 中文单位 (montserrat 无汉字)
-        lv_obj_set_style_text_color(unit, lv_color_hex(C_DIM()), 0);
-        lv_obj_align(unit, LV_ALIGN_TOP_RIGHT, -20, 24);
+            lv_obj_t* unit = lv_label_create(card);
+            lv_label_set_text(unit, kCommods[i].unit);
+            lv_obj_set_style_text_font(unit, zh_font_sm(), 0);   // 中文单位 (montserrat 无汉字)
+            lv_obj_set_style_text_color(unit, lv_color_hex(C_DIM()), 0);
+            lv_obj_align(unit, LV_ALIGN_TOP_RIGHT, -20, 22);
 
-        lv_obj_t* price = lv_label_create(card);
-        lv_label_set_text(price, "--");
-        lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
-        lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 66);
+            lv_obj_t* price = lv_label_create(card);
+            lv_label_set_text(price, "--");
+            lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
+            lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
+            lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 64);
 
-        lv_obj_t* pct = lv_label_create(card);
-        lv_label_set_text(pct, "");
-        lv_obj_set_style_text_font(pct, &lv_font_montserrat_30, 0);
-        lv_obj_set_style_text_color(pct, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(pct, LV_ALIGN_TOP_MID, 0, 118);
+            // 「+x.xx  +y.yy%」合并一行 (oneapp fchg 同款)
+            lv_obj_t* chg = lv_label_create(card);
+            lv_label_set_text(chg, "");
+            lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
+            lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
+            lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 116);
 
-        lv_obj_t* hilo = lv_label_create(card);
-        lv_label_set_text(hilo, "");
-        lv_obj_set_style_text_font(hilo, zh_font_sm(), 0);   // 「高/低/·」需中文字形
-        lv_obj_set_style_text_color(hilo, lv_color_hex(C_DIM()), 0);
-        lv_obj_align(hilo, LV_ALIGN_TOP_MID, 0, 170);
+            lv_obj_t* hilo = lv_label_create(card);
+            lv_label_set_text(hilo, "");
+            lv_obj_set_style_text_font(hilo, zh_font_sm(), 0);   // 「开/高/低」需中文字形
+            lv_obj_set_style_text_color(hilo, lv_color_hex(C_DIM()), 0);
+            lv_obj_align(hilo, LV_ALIGN_TOP_MID, 0, 162);
 
-        _commod_cards[i] = card;
-        _commod_name[i]  = name;
-        _commod_unit[i]  = unit;
-        _commod_price[i] = price;
-        _commod_pct[i]   = pct;
-        _commod_hilo[i]  = hilo;
+            _commod_cards[i] = card;
+            _commod_name[i]  = name;
+            _commod_unit[i]  = unit;
+            _commod_price[i] = price;
+            _commod_chg[i]   = chg;
+            _commod_hilo[i]  = hilo;
+        }
+        const int rows = (grp.count + IC_COLS - 1) / IC_COLS;
+        yc += rows * (IC_H + IC_GAP_Y) + 6;
     }
 }
 
@@ -856,100 +1007,110 @@ void AppStocks::_fetchCommodAsync()
 
 void AppStocks::_commodFetchWorker()
 {
-    CommodQuote q[10];
+    CommodQuote q[CMD_N];
     bool any = false;
 
-    // 1) 腾讯外盘 9 代码 (hf_ 逗号分隔, wh 波浪号 — 只取数字字段, GBK 不解码)
-    auto resp = GetHAL()->httpGet(
-        "https://qt.gtimg.cn/q=hf_XAU,hf_XAG,hf_CAD,hf_NID,hf_SND,hf_AHD,"
-        "hf_CL,hf_OIL,whUSDCNY");
-    if (resp.ok) {
-        for (int i = 0; i < 10; i++) {
-            if (!kCommods[i].tencent) continue;   // 比特币走 gate.io 直连
-            const std::string code = kCommods[i].tencent;
-            const std::string key = "v_" + code + "=\"";
-            const size_t p = resp.body.find(key);
-            if (p == std::string::npos) continue;
-            const size_t v0 = p + key.size();
-            const size_t v1 = resp.body.find('"', v0);
-            if (v1 == std::string::npos) continue;
-            const char sep = code.rfind("wh", 0) == 0 ? '~' : ',';
-            // 按分隔符取第 n 个字段 (hf: [0]价 [1]% [4]高 [5]低 [6]时间;
-            //  wh: [3]价 [13]%)
-            auto field = [&](int n) -> std::string {
-                size_t f = v0;
-                for (int k = 0; k < n; k++) {
-                    f = resp.body.find(sep, f);
-                    if (f == std::string::npos || f >= v1) return "";
-                    f++;
-                }
-                size_t e = resp.body.find(sep, f);
-                if (e == std::string::npos || e > v1) e = v1;
-                return resp.body.substr(f, e - f);
-            };
-            try {
-                const bool wh = sep == '~';
-                const float price = std::stof(field(wh ? 3 : 0));
-                q[i].chg_pct      = std::stof(field(wh ? 13 : 1));
-                if (price > 0) {
-                    char buf[80];   // UTF-8 中文「高/低/·」各 2-3 字节, 32 曾截断时间
+    // 1) 腾讯外盘 21 代码 (hf_ 逗号分隔 — 只取数字字段, GBK 不解码).
+    //    hf_ 字段布局 (探针实锤, oneapp 同款): [0]价 [1]涨跌% [4]高 [5]低
+    //    [7]昨结 [8]开; 涨跌额用昨结精确算 (原 价×pct 近似).
+    {
+        std::string url = "https://qt.gtimg.cn/q=";
+        bool first = true;
+        for (int i = 0; i < CMD_N; i++) {
+            if (!kCommods[i].tencent) continue;   // 加密货币走 gate.io 直连
+            if (!first) url += ',';
+            url += kCommods[i].tencent;
+            first = false;
+        }
+        auto resp = GetHAL()->httpGet(url);
+        if (resp.ok) {
+            for (int i = 0; i < CMD_N; i++) {
+                if (!kCommods[i].tencent) continue;
+                const std::string code = kCommods[i].tencent;
+                const std::string key = "v_" + code + "=\"";
+                const size_t p = resp.body.find(key);
+                if (p == std::string::npos) continue;
+                const size_t v0 = p + key.size();
+                const size_t v1 = resp.body.find('"', v0);
+                if (v1 == std::string::npos) continue;
+                auto field = [&](int n) -> std::string {
+                    size_t f = v0;
+                    for (int k = 0; k < n; k++) {
+                        f = resp.body.find(',', f);
+                        if (f == std::string::npos || f >= v1) return "";
+                        f++;
+                    }
+                    size_t e = resp.body.find(',', f);
+                    if (e == std::string::npos || e > v1) e = v1;
+                    return resp.body.substr(f, e - f);
+                };
+                try {
+                    auto num = [&](int n) {
+                        const std::string s = field(n);
+                        return s.empty() ? 0.f : std::stof(s);
+                    };
+                    const float price = num(0);
+                    if (price <= 0) continue;
+                    const float prev = num(7);   // 昨结
+                    char buf[96];   // UTF-8 中文「开/高/低/·」各 2-3 字节
                     snprintf(buf, sizeof buf, "%.*f", kCommods[i].dec, price);
                     q[i].value = buf;
-                    if (!wh) {
-                        const float hi = std::stof(field(4));
-                        const float lo = std::stof(field(5));
-                        std::string tm = field(6);
-                        if (tm.size() > 5) tm = tm.substr(0, 5);   // HH:MM
-                        snprintf(buf, sizeof buf, "高 %.*f · 低 %.*f · %s",
-                                 kCommods[i].dec, hi, kCommods[i].dec, lo, tm.c_str());
-                        q[i].hilo = buf;
-                    }
+                    q[i].chg_pct = num(1);
+                    if (prev > 0) q[i].chg = price - prev;
+                    snprintf(buf, sizeof buf, "开 %.*f · 高 %.*f · 低 %.*f",
+                             kCommods[i].dec, num(8), kCommods[i].dec, num(4),
+                             kCommods[i].dec, num(5));
+                    q[i].hilo = buf;
                     q[i].ok = true;
                     any = true;
-                }
-            } catch (...) {}
+                } catch (...) {}
+            }
         }
     }
 
-    // 2) 比特币 — 设备直连 gate.io spot tickers (2026-11-15 去 OrangePi,
+    // 2) 加密货币 — 设备直连 gate.io spot tickers (2026-11-15 去 OrangePi,
     //    oneapp 同源). 响应是数组: last / change_percentage / high_24h / low_24h
     {
-        auto gresp = GetHAL()->httpGet(
-            "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT");
-        if (gresp.ok) {
+        const int gate_idx[2] = {21, 22};   // 比特币 / 以太坊
+        const char* gate_pair[2] = {"BTC_USDT", "ETH_USDT"};
+        for (int g = 0; g < 2; g++) {
+            const int i = gate_idx[g];
+            auto gresp = GetHAL()->httpGet(
+                std::string("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=") +
+                gate_pair[g]);
+            if (!gresp.ok) continue;
             try {
                 auto j = PsramJson::parse(gresp.body, nullptr, false);
-                if (!j.is_discarded() && j.is_array() && !j.empty()) {
-                    const auto& it = j[0];
-                    const std::string last = it.value("last", std::string());
-                    const float pct = std::stof(it.value("change_percentage",
-                                                         std::string("0")));
-                    if (std::stof(last) > 0) {
-                        char buf[96];
-                        std::snprintf(buf, sizeof buf, "%.*f",
-                                      kCommods[2].dec, std::stof(last));
-                        q[2].value = buf;
-                        q[2].chg_pct = pct;
-                        // 24h 高低 (gate 只给 24h 窗口, 标注清楚)
-                        const std::string hi = it.value("high_24h", std::string());
-                        const std::string lo = it.value("low_24h", std::string());
-                        if (!hi.empty() && !lo.empty()) {
-                            std::snprintf(buf, sizeof buf, "高 %.*f · 低 %.*f · 24h",
-                                          kCommods[2].dec, std::stof(hi),
-                                          kCommods[2].dec, std::stof(lo));
-                            q[2].hilo = buf;
-                        }
-                        q[2].ok = true;
-                        any = true;
-                    }
+                if (j.is_discarded() || !j.is_array() || j.empty()) continue;
+                const auto& it = j[0];
+                const std::string last = it.value("last", std::string());
+                const float pct = std::stof(it.value("change_percentage",
+                                                     std::string("0")));
+                const float price = std::stof(last);
+                if (price <= 0) continue;
+                char buf[96];
+                std::snprintf(buf, sizeof buf, "%.*f", kCommods[i].dec, price);
+                q[i].value = buf;
+                q[i].chg_pct = pct;
+                q[i].chg = price * pct / 100.f;   // gate 只给百分比, 按价近似 (oneapp 同款)
+                // 24h 高低 (gate 只给 24h 窗口, 标注清楚)
+                const std::string hi = it.value("high_24h", std::string());
+                const std::string lo = it.value("low_24h", std::string());
+                if (!hi.empty() && !lo.empty()) {
+                    std::snprintf(buf, sizeof buf, "高 %.*f · 低 %.*f · 24h",
+                                  kCommods[i].dec, std::stof(hi),
+                                  kCommods[i].dec, std::stof(lo));
+                    q[i].hilo = buf;
                 }
+                q[i].ok = true;
+                any = true;
             } catch (...) {}
         }
     }
 
     {
         std::lock_guard<std::mutex> lk(_commod_mu);
-        for (int i = 0; i < 10; i++) _commod_quotes[i] = q[i];
+        for (int i = 0; i < CMD_N; i++) _commod_quotes[i] = q[i];
     }
     _commod_ready.store(any);
 }
@@ -957,24 +1118,24 @@ void AppStocks::_commodFetchWorker()
 void AppStocks::_applyCommods()
 {
     LvglLockGuard lock;
-    CommodQuote c[10];
+    CommodQuote c[CMD_N];
     {
         std::lock_guard<std::mutex> lk(_commod_mu);
-        for (int i = 0; i < 10; i++) c[i] = _commod_quotes[i];
+        for (int i = 0; i < CMD_N; i++) c[i] = _commod_quotes[i];
     }
     // 渐变端点: 本页可见行情中的最大涨幅/最大跌幅 (指数卡/自选股卡同款)
     float max_chg = 0, min_chg = 0;
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < CMD_N; i++) {
         if (!c[i].ok) continue;
         max_chg = c[i].chg_pct > max_chg ? c[i].chg_pct : max_chg;
         min_chg = c[i].chg_pct < min_chg ? c[i].chg_pct : min_chg;
     }
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < CMD_N; i++) {
         if (!_commod_cards[i]) continue;
         if (!c[i].ok) {
             lv_obj_set_style_text_color(_commod_price[i], lv_color_hex(C_DIM()), 0);
             lv_label_set_text(_commod_price[i], "--");
-            lv_label_set_text(_commod_pct[i], "");
+            lv_label_set_text(_commod_chg[i], "");
             lv_label_set_text(_commod_hilo[i], "");
             continue;
         }
@@ -996,10 +1157,10 @@ void AppStocks::_applyCommods()
         lv_obj_set_style_text_color(_commod_unit[i],  lv_color_hex(fg2), 0);
         lv_obj_set_style_text_color(_commod_price[i], lv_color_hex(fg), 0);
         lv_label_set_text(_commod_price[i], c[i].value.c_str());
-        char buf[32];
-        snprintf(buf, sizeof buf, "%+.2f%%", c[i].chg_pct);
-        lv_label_set_text(_commod_pct[i], buf);
-        lv_obj_set_style_text_color(_commod_pct[i], lv_color_hex(fg2), 0);
+        char buf[96];
+        snprintf(buf, sizeof buf, "%+.2f  %+.2f%%", c[i].chg, c[i].chg_pct);
+        lv_label_set_text(_commod_chg[i], buf);
+        lv_obj_set_style_text_color(_commod_chg[i], lv_color_hex(fg), 0);
         lv_label_set_text(_commod_hilo[i], c[i].hilo.c_str());
         lv_obj_set_style_text_color(_commod_hilo[i], lv_color_hex(fg2), 0);
     }
@@ -1016,7 +1177,7 @@ void AppStocks::_destroyUi()
         _scr = nullptr;
     }
     _cards.clear(); _card_name.clear(); _card_price.clear();
-    _card_chg.clear(); _card_amt.clear();
+    _card_chg.clear();
     _n_cards = 0;
     _stocks_scroll = nullptr;
     _add_tile = nullptr;
@@ -1027,13 +1188,18 @@ void AppStocks::_destroyUi()
     if (GetHAL()->lvKbGroup && _add_ta) lv_group_remove_obj(_add_ta);   // 防组内悬垂
     _add_modal = _add_ta = _add_kb = _add_hint = nullptr;   // _scr 删除即随之销毁
     _add_closing = false;                                  // 在飞的延迟关闭回调看到空指针跳过
-    for (int i = 0; i < 9; i++)
+    // 删除确认态随屏销毁 (只清指针, 不碰已删对象)
+    _del_pending_card = nullptr;
+    _del_pending_idx = -1;
+    _del_suppress = false;
+    for (int i = 0; i < 3; i++) _page_tab_btn[i] = nullptr;
+    for (int i = 0; i < 17; i++)
         _index_cards[i] = _index_name[i] = _index_price[i] =
-        _index_amt[i] = _index_pct[i] = nullptr;
-    for (int i = 0; i < 10; i++)
+        _index_chg[i] = _index_sub[i] = _index_amt[i] = nullptr;
+    for (int i = 0; i < CMD_N; i++)
         _commod_cards[i] = _commod_name[i] = _commod_unit[i] = _commod_price[i] =
-        _commod_pct[i] = _commod_hilo[i] = nullptr;
-    _stocks_page = _index_page = _commod_page = _commod_scroll = nullptr;
+        _commod_chg[i] = _commod_hilo[i] = nullptr;
+    _stocks_page = _index_page = _commod_page = _commod_scroll = _index_scroll = nullptr;
     _page = 0;
     _last_index_ms = 0;
     _last_commod_ms = 0;
@@ -1086,6 +1252,10 @@ void AppStocks::_installSwipeGesture()
                     lv_indev_get_point(dev, &p);
                     ctx->press_x = p.x; ctx->press_y = p.y;
                     ctx->app->_touch_start = p;   // 供 _showDetail/上拨退出判定用
+                    // 新手势开始: 清掉上次长按残留的 CLICKED 抑制旗标 (oneapp
+                    // finDelSuppress 同款), 否则长按后拖走松手, 旗标会吞掉
+                    // 下一次正常点击
+                    ctx->app->_del_suppress = false;
                     return;
                 }
                 if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
@@ -1203,15 +1373,22 @@ void AppStocks::_showDetail(int row_idx)
     _openChart(title, s.code, s.code);
 }
 
-// 全屏走势图弹窗 (个股/指数共用): 顶部 64px = 标题 + 分时/日K tab + 关闭,
-// 画布铺满其余部分. ifzq_code 由调用方映射好 (个股 sh/sz/bj+6位; 指数原样或去 r_).
+// 全屏走势图弹窗 (个股/指数共用): 顶部两行 = 8 周期页签行 (分时/5分/15分/
+// 30分/60分/日K/周K/月K, oneapp chart-tabs 同款) + 标题/指标行, 画布从 y=104
+// 铺满其余. ifzq_code 由调用方映射好 (个股 sh/sz/bj+6位; 指数原样或去 r_).
 // watch_code 非空 = 从自选股打开, 左下角多一个「删除自选」按钮.
+// 默认视图 = 日K (oneapp ENTER 语义); 分时+日K 首屏一起拉, 其余周期点页签懒加载.
 void AppStocks::_openChart(const std::string& title, const std::string& ifzq_code,
                            const std::string& watch_code)
 {
     LvglLockGuard lock;
     if (!_scr) return;
     _closeDetail();
+
+    // 视图复位到日K (oneapp ENTER 语义), K线窗口复位全量 —— 必须在建页签前,
+    // 页签初始选中态按它摆
+    _chart_view = 5;
+    _kline_win = 0;
 
     _detail_modal = lv_obj_create(_scr);
     lv_obj_set_size(_detail_modal, SCREEN_W, SCREEN_H);
@@ -1222,79 +1399,98 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
     lv_obj_set_style_pad_all(_detail_modal, 0, 0);
     lv_obj_clear_flag(_detail_modal, LV_OBJ_FLAG_SCROLLABLE);
 
+    // ── 第一行: 8 周期页签 (CHECKABLE: 选中态 accent 底白字) ──
+    {
+        const char* tab_names[CHART_V_N] = {"分时", "5分", "15分", "30分",
+                                            "60分", "日K", "周K", "月K"};
+        for (int i = 0; i < CHART_V_N; i++) {
+            lv_obj_t* btn = lv_button_create(_detail_modal);
+            lv_obj_set_size(btn, 118, 48);
+            lv_obj_set_pos(btn, 16 + i * (118 + 8), 8);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(0x33363A), 0);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().accent),
+                                      LV_STATE_CHECKED);
+            lv_obj_set_style_text_color(btn, lv_color_hex(C_DIM()), 0);   // 继承给 label
+            lv_obj_set_style_text_color(btn, lv_color_hex(0xFFFFFF), LV_STATE_CHECKED);
+            lv_obj_set_style_radius(btn, 10, 0);
+            lv_obj_add_flag(btn, LV_OBJ_FLAG_CHECKABLE);
+            lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_user_data(btn, (void*)(intptr_t)i);
+            lv_obj_add_event_cb(btn, [](lv_event_t* e) {
+                auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
+                lv_obj_t* tab = lv_event_get_current_target_obj(e);
+                self->_onChartTab((int)(intptr_t)lv_obj_get_user_data(tab), tab);
+            }, LV_EVENT_CLICKED, this);
+            lv_obj_t* lbl = lv_label_create(btn);
+            lv_label_set_text(lbl, tab_names[i]);
+            lv_obj_set_style_text_font(lbl, zh_font_sm(), 0);
+            lv_obj_center(lbl);
+            _chart_tab_btn[i] = btn;
+            if (i == _chart_view) lv_obj_add_state(btn, LV_STATE_CHECKED);
+        }
+    }
+
+    // 关闭钮 (页签行最右)
+    lv_obj_t* close_btn = lv_button_create(_detail_modal);
+    lv_obj_set_size(close_btn, 150, 48);
+    lv_obj_align(close_btn, LV_ALIGN_TOP_RIGHT, -16, 8);
+    lv_obj_set_style_bg_color(close_btn, lv_color_hex(theme::cur().accent), 0);
+    lv_obj_set_style_radius(close_btn, 10, 0);
+    lv_obj_t* cl = lv_label_create(close_btn);
+    lv_label_set_text(cl, "关闭");
+    lv_obj_set_style_text_font(cl, zh_font_sm(), 0);
+    lv_obj_set_style_text_color(cl, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(cl);
+    lv_obj_add_event_cb(close_btn, [](lv_event_t* e) {
+        static_cast<AppStocks*>(lv_event_get_user_data(e))->_closeDetail();
+    }, LV_EVENT_CLICKED, this);
+
+    // ── 第二行: 标题 + 指标跑马灯 (成交额/换手/量比/PE, worker 从
+    //    minute/query 内嵌 qt 节点解析) ──
     lv_obj_t* title_lbl = lv_label_create(_detail_modal);
     lv_label_set_text(title_lbl, title.c_str());
     lv_obj_set_style_text_font(title_lbl, zh_font_lg(), 0);
     lv_obj_set_style_text_color(title_lbl, lv_color_hex(C_TEXT()), 0);
-    lv_obj_align(title_lbl, LV_ALIGN_TOP_LEFT, 16, 14);
+    lv_obj_align(title_lbl, LV_ALIGN_TOP_LEFT, 16, 62);
 
-    // 指标跑马灯 (成交额/换手/量比/PE, worker 从 minute/query 内嵌 qt 节点解析):
-    // 标题右侧到按钮区之间的循环滚动 label
     {
         const int title_w = (int)lv_txt_get_width(title.c_str(),
                                                   (uint32_t)title.size(),
                                                   zh_font_lg(), 0);
         const int mx = 16 + title_w + 24;
-        const int mw = 1280 - 500 - mx;   // 右侧留 ~500px 给 分时/日K/关闭
+        const int mw = 1280 - 24 - mx;
         _chart_marquee = lv_label_create(_detail_modal);
         lv_label_set_long_mode(_chart_marquee, LV_LABEL_LONG_SCROLL_CIRCULAR);
         lv_obj_set_width(_chart_marquee, mw > 60 ? mw : 60);
         lv_label_set_text(_chart_marquee, "指标加载中…");
         lv_obj_set_style_text_font(_chart_marquee, zh_font_lg(), 0);   // 与股票名称同字号
         lv_obj_set_style_text_color(_chart_marquee, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(_chart_marquee, LV_ALIGN_TOP_LEFT, mx, 14);
+        lv_obj_align(_chart_marquee, LV_ALIGN_TOP_LEFT, mx, 62);
     }
 
-    // 分时 / 日K 切换 tab (CHECKABLE: 选中态 accent 底白字)
-    const char* tab_names[2] = {"分时", "日K"};
-    for (int i = 1; i >= 0; i--) {   // 右起建, 让出最右给关闭钮
-        lv_obj_t* btn = lv_button_create(_detail_modal);
-        lv_obj_set_size(btn, 150, 48);
-        lv_obj_align(btn, LV_ALIGN_TOP_RIGHT, -174 - (1 - i) * 158, 10);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(0x33363A), 0);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().accent), LV_STATE_CHECKED);
-        lv_obj_set_style_text_color(btn, lv_color_hex(C_DIM()), 0);            // 继承给 label
-        lv_obj_set_style_text_color(btn, lv_color_hex(0xFFFFFF), LV_STATE_CHECKED);
-        lv_obj_set_style_radius(btn, 10, 0);
-        lv_obj_add_flag(btn, LV_OBJ_FLAG_CHECKABLE);
-        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_user_data(btn, (void*)(intptr_t)i);
-        lv_obj_add_event_cb(btn, [](lv_event_t* e) {
-            auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
-            lv_obj_t* tab = lv_event_get_current_target_obj(e);
-            self->_onChartTab((int)(intptr_t)lv_obj_get_user_data(tab), tab);
-        }, LV_EVENT_CLICKED, this);
-        lv_obj_t* lbl = lv_label_create(btn);
-        lv_label_set_text(lbl, tab_names[i]);
-        lv_obj_set_style_text_font(lbl, zh_font_sm(), 0);
-        lv_obj_center(lbl);
-        _chart_tab_btn[i] = btn;
-        if (i == _chart_mode) lv_obj_add_state(btn, LV_STATE_CHECKED);
-    }
-
-    // canvas: 1280x656 = 全屏 - 顶部行; ARGB8888 (堆缓冲, worker 绘制在 UI 线程做)
-    // 3.4MB 大块: 设备端 SPIRAM_USE_MALLOC=y, malloc 自动落 PSRAM;
+    // canvas: 1280x616 = 全屏 - 顶部两行; ARGB8888 (堆缓冲, worker 绘制在 UI 线程做)
+    // 3.2MB 大块: 设备端 SPIRAM_USE_MALLOC=y, malloc 自动落 PSRAM;
     // 勿用 heap_caps_malloc(MALLOC_CAP_SPIRAM) —— SPIRAM_USE_CAPS_ALLOC
     // 未开时该 cap 分配必返回 NULL (2026-10-27 实锤: 分时图不显示根因).
     _chart_pixels = malloc(CHART_W * CHART_H * 4);
     if (_chart_pixels) {
         memset(_chart_pixels, 0, CHART_W * CHART_H * 4);
     } else {
-        mclog::tagWarn(TAG, "chart canvas alloc failed (3.4MB)");
+        mclog::tagWarn(TAG, "chart canvas alloc failed");
     }
     _chart_canvas = lv_canvas_create(_detail_modal);
     lv_canvas_set_buffer(_chart_canvas, _chart_pixels, CHART_W, CHART_H, LV_COLOR_FORMAT_ARGB8888);
-    lv_obj_align(_chart_canvas, LV_ALIGN_TOP_LEFT, 0, 64);
+    lv_obj_align(_chart_canvas, LV_ALIGN_TOP_LEFT, 0, CHART_TOP);
 
     _chart_status = lv_label_create(_detail_modal);
     lv_label_set_text(_chart_status, "行情加载中…");
     lv_obj_set_style_text_font(_chart_status, zh_font_sm(), 0);
     lv_obj_set_style_text_color(_chart_status, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_chart_status, LV_ALIGN_TOP_MID, 0, 64 + CHART_H / 2 - 10);
+    lv_obj_align(_chart_status, LV_ALIGN_TOP_MID, 0, CHART_TOP + CHART_H / 2 - 10);
 
-    // 日K 缩放: ＋/－ 调整可视窗口根数 (放大=窗口小看细节, y 轴随窗口
+    // K线缩放: ＋/－ 调整可视窗口根数 (放大=窗口小看细节, y 轴随窗口
     // 自适应; 缩小=窗口大看全貌). 位置在图表区域左下角 (用户指定),
-    // 大按钮+间距防误触. 任何视图下点都自动切到日K.
+    // 大按钮+间距防误触. 分时视图下点都自动切到日K.
     {
         auto mk_zoom = [&](const char* txt, int x, int delta) {
             lv_obj_t* b = lv_button_create(_detail_modal);
@@ -1318,9 +1514,9 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
         mk_zoom("+", 28 + 88 + 44, +40);   // 扩大窗口 = 缩小看全貌 (隔 44px)
     }
 
-    // 从自选股打开 → 左下角「删除自选」(oneapp d 键). 删除走 lv_async_call:
-    // 回调里直接删弹窗祖先会被 LVGL 事件分发踩到 (app_lottery 实锤),
-    // 延迟到本轮事件之后再整块删。
+    // 从自选股打开 → 左下角「删除自选」(oneapp d 键; 卡片长按也能删).
+    // 删除走 lv_async_call: 回调里直接删弹窗祖先会被 LVGL 事件分发踩到
+    // (app_lottery 实锤), 延迟到本轮事件之后再整块删。
     if (!watch_code.empty()) {
         _chart_watch_code = watch_code;
         lv_obj_t* del_btn = lv_button_create(_detail_modal);
@@ -1345,15 +1541,36 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
         lv_obj_center(dl);
     }
 
-    // 日K 窗口内最高/最低价 (右上角, _drawChartCanvas 填内容; 须在 canvas 之后)
+    // K线窗口内最高/最低价 (画布右上角, _drawChartCanvas 填内容; 须在 canvas 之后)
     _chart_hilo = lv_label_create(_detail_modal);
     lv_label_set_text(_chart_hilo, "");
     lv_obj_set_style_text_font(_chart_hilo, zh_font_sm(), 0);
     lv_obj_set_style_text_color(_chart_hilo, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_chart_hilo, LV_ALIGN_TOP_RIGHT, -16, 66);
+    lv_obj_align(_chart_hilo, LV_ALIGN_TOP_RIGHT, -16, CHART_TOP + 6);
 
-    // 均线图例 (颜色与 _drawChartCanvas 的 ma_col 对应, 仅日K 视图显示),
-    // 位置在图表左上角横排 (用户指定). 必须建在 canvas 之后: 画布不透明且
+    // 右轴最新价色块 (oneapp _draw_candles 同款: K线视图最新收盘价, 画布右缘)
+    _chart_lastprice = lv_label_create(_detail_modal);
+    lv_label_set_text(_chart_lastprice, "");
+    lv_obj_set_style_text_font(_chart_lastprice, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_pad_hor(_chart_lastprice, 10, 0);
+    lv_obj_set_style_pad_ver(_chart_lastprice, 4, 0);
+    lv_obj_set_style_radius(_chart_lastprice, 6, 0);
+    lv_obj_set_style_bg_opa(_chart_lastprice, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(_chart_lastprice, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_add_flag(_chart_lastprice, LV_OBJ_FLAG_HIDDEN);
+
+    // 底部时间轴刻度 (oneapp x 轴同款: 分时 3 档固定, K线按数据 4 档;
+    // _drawChartCanvas 填内容/摆位)
+    for (lv_obj_t*& xt : _chart_xticks) {
+        xt = lv_label_create(_detail_modal);
+        lv_label_set_text(xt, "");
+        lv_obj_set_style_text_font(xt, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(xt, lv_color_hex(C_DIM()), 0);
+        lv_obj_add_flag(xt, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // 均线图例 (颜色与 _drawChartCanvas 的 ma_col 对应, 仅 K线视图显示),
+    // 位置在画布左上角横排 (用户指定). 必须建在 canvas 之后: 画布不透明且
     // LVGL 后建者在上, 先建会被整个盖住 (2026-10-27 实锤: 图例不可见根因).
     {
         const uint32_t leg_col[3] = {0xF1C40F, 0xE91E63, 0x3498DB};  // 黄/品红/蓝
@@ -1364,25 +1581,12 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
             lv_label_set_text(leg, leg_txt[k]);
             lv_obj_set_style_text_font(leg, zh_font_sm(), 0);
             lv_obj_set_style_text_color(leg, lv_color_hex(leg_col[k]), 0);
-            lv_obj_align(leg, LV_ALIGN_TOP_LEFT, leg_lx[k], 68);
-            lv_obj_add_flag(leg, LV_OBJ_FLAG_HIDDEN);   // 默认分时视图
+            lv_obj_align(leg, LV_ALIGN_TOP_LEFT, leg_lx[k], CHART_TOP + 8);
+            // 默认视图 = 日K (K线视图) → 图例初始可见; 之后每帧由
+            // _drawChartCanvas 按当前视图统一显隐
             _chart_ma_leg[k] = leg;
         }
     }
-
-    lv_obj_t* close_btn = lv_button_create(_detail_modal);
-    lv_obj_set_size(close_btn, 150, 48);
-    lv_obj_align(close_btn, LV_ALIGN_TOP_RIGHT, -16, 10);   // 日K 右侧 (用户指定)
-    lv_obj_set_style_bg_color(close_btn, lv_color_hex(theme::cur().accent), 0);
-    lv_obj_set_style_radius(close_btn, 10, 0);
-    lv_obj_t* cl = lv_label_create(close_btn);
-    lv_label_set_text(cl, "关闭");
-    lv_obj_set_style_text_font(cl, zh_font_sm(), 0);
-    lv_obj_set_style_text_color(cl, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_center(cl);
-    lv_obj_add_event_cb(close_btn, [](lv_event_t* e) {
-        static_cast<AppStocks*>(lv_event_get_user_data(e))->_closeDetail();
-    }, LV_EVENT_CLICKED, this);
 
     // 异步拉取分时 + 日K (worker 不碰 LVGL)
     {
@@ -1403,7 +1607,20 @@ void AppStocks::_trySpawnChartWorker(const std::string& code)
     std::shared_ptr<bool> alive = _alive;
     if (!GetHAL()->tryRunDetached([this, code, alive]() {
             _chartFetchWorker(code, alive);
-        })) {
+        }, 32 * 1024)) {
+        _chart_in_flight.store(false);
+    }
+}
+
+// 派生单周期懒加载 worker (与首屏 worker 共用同一把 _chart_in_flight 闸,
+// 避免两类请求并发; 在飞时点页签直接忽略, 用户再点即可)
+void AppStocks::_trySpawnViewWorker(int view, const std::string& code)
+{
+    if (_chart_in_flight.exchange(true)) return;
+    std::shared_ptr<bool> alive = _alive;
+    if (!GetHAL()->tryRunDetached([this, view, code, alive]() {
+            _chartViewWorker(view, code, alive);
+        }, 32 * 1024)) {
         _chart_in_flight.store(false);
     }
 }
@@ -1415,9 +1632,10 @@ void AppStocks::_closeDetail()
         _detail_modal = nullptr;
     }
     _chart_canvas = _chart_status = _chart_marquee = nullptr;
-    _chart_hilo = nullptr;
+    _chart_hilo = _chart_lastprice = nullptr;
     for (lv_obj_t*& b : _chart_tab_btn) b = nullptr;
     for (lv_obj_t*& l : _chart_ma_leg) l = nullptr;
+    for (lv_obj_t*& x : _chart_xticks) x = nullptr;
     if (_chart_pixels) {           // canvas 缓冲是堆分配, 弹窗关了就还
         free(_chart_pixels);
         _chart_pixels = nullptr;
@@ -1431,9 +1649,47 @@ void AppStocks::_closeDetail()
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  分时图 / K线图 (腾讯行情接口, 免 key; 2026-10-27)
-//  worker 只填 _chart + 置 _chart_ready, 绘制在 UI 线程 (_applyCharts)。
+//  走势图数据 (腾讯行情接口, 免 key): 视图 = 分时 + 5/15/30/60分 + 日/周/月K
+//  (oneapp 8 周期同款). 打开时 worker 拉分时+日K, 其余周期点页签懒加载
+//  (_chartViewWorker). worker 只填 _chart + 置 _chart_ready, 绘制在 UI 线程.
 // ════════════════════════════════════════════════════════════════════════════
+std::vector<AppStocks::KBar> AppStocks::_parseKlineJson(const std::string& body,
+                                                        const std::string& code,
+                                                        const char* const* keys,
+                                                        int n_keys)
+{
+    std::vector<KBar> out;
+    try {
+        auto j = PsramJson::parse(body, nullptr, false);
+        if (j.is_discarded() || !j.is_object()) return out;
+        const auto& node = j["data"][code.c_str()];
+        if (!node.is_object()) return out;
+        const PsramJson* arr = nullptr;
+        for (int i = 0; i < n_keys && !arr; i++) {
+            const auto& a = node[keys[i]];
+            if (a.is_array() && !a.empty()) arr = &a;
+        }
+        if (!arr) return out;
+        for (const auto& row : *arr) {
+            try {
+                if (!row.is_array() || row.size() < 5) continue;
+                KBar b;
+                b.d = row[0].get<std::string>();
+                b.o = std::stof(row[1].get<std::string>());
+                b.c = std::stof(row[2].get<std::string>());
+                b.h = std::stof(row[3].get<std::string>());
+                b.l = std::stof(row[4].get<std::string>());
+                // [5] 成交量 (mkline 行该位后有 {} 对象, 只取字符串量)
+                b.v = (row.size() > 5 && row[5].is_string())
+                          ? std::stof(row[5].get<std::string>()) : 0.f;
+                if (b.o == b.o && b.c == b.c && b.h == b.h && b.l == b.l)   // NaN 剔除
+                    out.push_back(std::move(b));
+            } catch (...) { continue; }
+        }
+    } catch (...) {}
+    return out;
+}
+
 void AppStocks::_chartFetchWorker(std::string code, std::shared_ptr<bool> alive)
 {
     // code 即 ifzq 代码, 调用方已映射: 个股 sh/sz+6位; 指数 A 股原样、
@@ -1441,92 +1697,82 @@ void AppStocks::_chartFetchWorker(std::string code, std::shared_ptr<bool> alive)
     const std::string& prefixed = code;
 
     ChartData local;
-    auto parse_ok = [](const std::string& body) {
-        try { auto j = PsramJson::parse(body); return j.value("code", -1) == 0; }
-        catch (...) { return false; }
-    };
 
     // ── 分时: web.ifzq.gtimg.cn/appstock/app/minute/query ──
     {
         auto resp = GetHAL()->httpGet(
             "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + prefixed);
-        if (resp.ok && parse_ok(resp.body)) {
+        if (resp.ok) {
             try {
-                auto j = PsramJson::parse(resp.body);
-                const auto& arr = j["data"][prefixed.c_str()]["data"]["data"];
-                if (arr.is_array()) {
-                    for (auto& row : arr) {
-                        // 每行: "HHMM price cum_volume cum_amount"
-                        const std::string line = row.get<std::string>();
-                        const size_t sp1 = line.find(' ');
-                        const size_t sp2 = line.find(' ', sp1 + 1);
-                        if (sp1 == std::string::npos || sp2 == std::string::npos) continue;
-                        local.minute_prices.push_back(std::stof(line.substr(sp1 + 1, sp2 - sp1 - 1)));
+                auto j = PsramJson::parse(resp.body, nullptr, false);
+                if (!j.is_discarded() && j.value("code", -1) == 0) {
+                    const auto& arr = j["data"][prefixed.c_str()]["data"]["data"];
+                    if (arr.is_array()) {
+                        for (auto& row : arr) {
+                            // 每行: "HHMM price cum_volume cum_amount"
+                            const std::string line = row.get<std::string>();
+                            const size_t sp1 = line.find(' ');
+                            const size_t sp2 = line.find(' ', sp1 + 1);
+                            if (sp1 == std::string::npos || sp2 == std::string::npos)
+                                continue;
+                            local.minute_prices.push_back(
+                                std::stof(line.substr(sp1 + 1, sp2 - sp1 - 1)));
+                        }
                     }
-                }
-                // 跑马灯全文: 现价 涨跌 涨跌% + 成交额/换手/量比/PE —— 全部来自
-                // 响应内嵌 qt 节点 (= qt.gtimg 实时数组, GBK 但只取数字字段;
-                // [3]现价 [31]涨跌 [32]涨跌% [37]成交额(万) [38]换手 [39]PE [49]量比)
-                const auto& qtn = j["data"][prefixed.c_str()]["qt"][prefixed.c_str()];
-                if (qtn.is_array() && qtn.size() > 49) {
-                    auto qf = [&](int n) -> std::string {
-                        return qtn[n].is_string() ? qtn[n].get<std::string>() : "";
-                    };
-                    auto num = [](const std::string& sv) -> double {
-                        try { return std::stod(sv); } catch (...) { return 0; }
-                    };
-                    std::string m;
-                    char b[48];
-                    if (!qf(3).empty()) { std::snprintf(b, sizeof b, "%.2f", num(qf(3))); m += b; }
-                    if (!qf(31).empty()) { std::snprintf(b, sizeof b, "  %+.2f", num(qf(31))); m += b; }
-                    if (!qf(32).empty()) { std::snprintf(b, sizeof b, "  %+.2f%%", num(qf(32))); m += b; }
-                    const std::string amt = qf(37);
-                    if (!amt.empty()) {
-                        const double v = num(amt);
-                        if (v >= 10000) std::snprintf(b, sizeof b, "   成交额 %.2f亿", v / 10000);
-                        else std::snprintf(b, sizeof b, "   成交额 %.0f万", v);
-                        m += b;
+                    // 跑马灯全文: 现价 涨跌 涨跌% + 成交额/换手/量比/PE —— 全部来自
+                    // 响应内嵌 qt 节点 (= qt.gtimg 实时数组, GBK 但只取数字字段;
+                    // [3]现价 [4]昨收 [31]涨跌 [32]涨跌% [37]成交额(万) [38]换手
+                    // [39]PE [49]量比)
+                    const auto& qtn = j["data"][prefixed.c_str()]["qt"][prefixed.c_str()];
+                    if (qtn.is_array() && qtn.size() > 49) {
+                        auto qf = [&](int n) -> std::string {
+                            return qtn[n].is_string() ? qtn[n].get<std::string>() : "";
+                        };
+                        auto num = [](const std::string& sv) -> double {
+                            try { return std::stod(sv); } catch (...) { return 0; }
+                        };
+                        std::string m;
+                        char b[48];
+                        if (!qf(3).empty()) { std::snprintf(b, sizeof b, "%.2f", num(qf(3))); m += b; }
+                        if (!qf(31).empty()) { std::snprintf(b, sizeof b, "  %+.2f", num(qf(31))); m += b; }
+                        if (!qf(32).empty()) { std::snprintf(b, sizeof b, "  %+.2f%%", num(qf(32))); m += b; }
+                        const std::string amt = qf(37);
+                        if (!amt.empty()) {
+                            const double v = num(amt);
+                            if (v >= 10000) std::snprintf(b, sizeof b, "   成交额 %.2f亿", v / 10000);
+                            else std::snprintf(b, sizeof b, "   成交额 %.0f万", v);
+                            m += b;
+                        }
+                        if (!qf(38).empty()) { std::snprintf(b, sizeof b, "   换手 %.2f%%", num(qf(38))); m += b; }
+                        if (!qf(49).empty()) { std::snprintf(b, sizeof b, "   量比 %.2f", num(qf(49))); m += b; }
+                        if (!qf(39).empty()) { std::snprintf(b, sizeof b, "   PE %.2f", num(qf(39))); m += b; }
+                        local.metrics = std::move(m);
+                        // 昨收 (分时基准线/涨跌色; oneapp drawMinute 用 qt[4] 同款)
+                        if (!qf(4).empty() && num(qf(4)) > 0) {
+                            local.has_prev = true;
+                            local.prev_close = (float)num(qf(4));
+                        }
                     }
-                    if (!qf(38).empty()) { std::snprintf(b, sizeof b, "   换手 %.2f%%", num(qf(38))); m += b; }
-                    if (!qf(49).empty()) { std::snprintf(b, sizeof b, "   量比 %.2f", num(qf(49))); m += b; }
-                    if (!qf(39).empty()) { std::snprintf(b, sizeof b, "   PE %.2f", num(qf(39))); m += b; }
-                    local.metrics = std::move(m);
                 }
             } catch (...) {}
         }
     }
 
-    // ── 日K: fqkline/get, 最近 250 根前复权 (~1 年, 2026-10-27 用户 120→250) ──
+    // ── 日K: fqkline/get, 最近 250 根前复权 (oneapp FIN_FQ.day 同款; 打开默认
+    //    视图就是日K, 必须首屏就绪) ──
     {
         auto resp = GetHAL()->httpGet(
             "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=" +
             prefixed + ",day,,,250,qfq");
-        if (resp.ok && parse_ok(resp.body)) {
-            try {
-                auto j = PsramJson::parse(resp.body);
-                auto node = j["data"][prefixed.c_str()];
-                // 有 qfqday 用 qfqday, 否则 day
-                const auto* arr = node.contains("qfqday") ? &node["qfqday"] : &node["day"];
-                if (arr->is_array()) {
-                    for (auto& row : *arr) {
-                        if (!row.is_array() || row.size() < 5) continue;
-                        local.day_date.push_back(row[0].get<std::string>());
-                        local.day_open.push_back(std::stof(row[1].get<std::string>()));
-                        local.day_close.push_back(std::stof(row[2].get<std::string>()));
-                        local.day_high.push_back(std::stof(row[3].get<std::string>()));
-                        local.day_low.push_back(std::stof(row[4].get<std::string>()));
-                        // [5] 成交量 (缺省 0, 供副图柱状)
-                        local.day_volume.push_back(
-                            row.size() > 5 ? std::stof(row[5].get<std::string>()) : 0.f);
-                    }
-                }
-            } catch (...) {}
+        if (resp.ok) {
+            const char* keys[] = {"qfqday", "day"};   // 有 qfqday 用 qfqday, 否则 day
+            local.kl[4] = _parseKlineJson(resp.body, prefixed, keys, 2);
         }
     }
 
-    local.ok = !local.minute_prices.empty() || !local.day_close.empty();
+    local.ok = !local.minute_prices.empty() || !local.kl[4].empty();
     mclog::tagInfo(TAG, "chart fetched: minute={} kline={} ok={}",
-                   local.minute_prices.size(), local.day_close.size(), local.ok);
+                   local.minute_prices.size(), local.kl[4].size(), local.ok);
     // 只把「仍被请求」的结果交给 UI: 在飞期间用户换了股票 (_chart_code 变了)
     // 或已关弹窗 (_chart_code 清空) 时, 本次结果作废; 若有新请求则补拉.
     bool current;
@@ -1544,6 +1790,58 @@ void AppStocks::_chartFetchWorker(std::string code, std::shared_ptr<bool> alive)
         _chart_ready.store(true);        // onRunning 在 UI 线程消费
     }
     (void)alive;                // 生命周期由 _chart_in_flight + UI 判空兜底
+}
+
+// ── 单周期懒加载 (oneapp ensureKline 同款: 该周期页签首次点按才拉)。
+//    分钟K 走裸域 ifzq.gtimg.cn mkline 320 根 —— web. 前缀会 301→空响应
+//    (oneapp /gw/ext/mk 同坑); 日/周/月走 web.ifzq.gtimg.cn fqkline qfq
+//    (根数对齐 oneapp FIN_FQ: 250/80/60)。
+void AppStocks::_chartViewWorker(int view, std::string code, std::shared_ptr<bool> alive)
+{
+    static const char* MKEY[4] = {"m5", "m15", "m30", "m60"};
+    std::string url;
+    std::string k0, k1;
+    const char* keys[2];
+    int n_keys = 0;
+    if (view >= 1 && view <= 4) {
+        k0 = MKEY[view - 1];
+        keys[0] = k0.c_str();
+        n_keys = 1;
+        url = std::string("https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=") +
+              code + "," + k0 + ",,320";
+    } else {
+        const char* fq = view == 5 ? "day" : view == 6 ? "week" : "month";
+        const int   n  = view == 5 ? 250 : view == 6 ? 80 : 60;
+        k0 = std::string("qfq") + fq;   // 有 qfq 前缀用之, 否则裸 key
+        k1 = fq;
+        keys[0] = k0.c_str();
+        keys[1] = k1.c_str();
+        n_keys = 2;
+        url = std::string("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=") +
+              code + "," + fq + ",,," + std::to_string(n) + ",qfq";
+    }
+
+    std::vector<KBar> bars;
+    auto resp = GetHAL()->httpGet(url);
+    if (resp.ok) bars = _parseKlineJson(resp.body, code, keys, n_keys);
+    mclog::tagInfo(TAG, "chart view {} fetched: {} bars", view, bars.size());
+
+    bool current;
+    std::string pending;
+    {
+        std::lock_guard<std::mutex> lk(_chart_mu);
+        current = (_chart_code == code);
+        pending = current ? std::string() : _chart_code;
+        // 空结果不缓存 (指数类可能无该周期, 留下次点按重试) — oneapp 同款
+        if (current && !bars.empty()) _chart.kl[view - 1] = std::move(bars);
+    }
+    _chart_in_flight.store(false);
+    if (!pending.empty()) {
+        _trySpawnChartWorker(pending);   // 期间换了股票 → 补拉新股的分时+日K
+    } else if (current) {
+        _chart_ready.store(true);        // onRunning 在 UI 线程重绘当前视图
+    }
+    (void)alive;
 }
 
 // ── 绘制辅助: 在 canvas 像素上画横线/矩形/折线 (ARGB8888, XRGB 值即可) ──
@@ -1591,21 +1889,13 @@ void AppStocks::_applyCharts()
         std::lock_guard<std::mutex> lk(_chart_mu);
         c = _chart;
     }
-    if (!c.ok) {
-        if (_chart_status)
-            lv_label_set_text(_chart_status, "行情获取失败");
-        return;
-    }
-    if (_chart_status) {
-        lv_obj_add_flag(_chart_status, LV_OBJ_FLAG_HIDDEN);
-        _chart_status = nullptr;
-    }
     _drawChartCanvas(c);
 }
 
-// 无锁绘制 (调用方须已在 UI 线程持有 LVGL 锁; _onChartTab 从点击回调直接调,
-// LvglLockGuard 走 lvgl_port_lock 非递归, 重入必死锁). 按 _chart_mode 选
-// 分时/日K, 请求的序列缺数据时回退到另一序列 (worker ok=true 保证非空).
+// 无锁绘制 (调用方须已在 UI 线程持有 LVGL 锁; 页签点击回调直接调,
+// LvglLockGuard 走 lvgl_port_lock 非递归, 重入必死锁). 按 _chart_view 选
+// 分时/K线 (8 周期): 分时视图无分时数据回落日K (港美指), 其余视图缺数据
+// 显示提示文案.
 void AppStocks::_drawChartCanvas(const ChartData& c)
 {
     if (!_chart_canvas || !_chart_pixels) return;
@@ -1618,138 +1908,230 @@ void AppStocks::_drawChartCanvas(const ChartData& c)
     const uint32_t COL_DOWN  = 0x2ECC71;   // 跌绿
     const uint32_t COL_AXIS  = 0x6E9486;
 
-    const bool have_min = !c.minute_prices.empty();
-    const bool have_day = !c.day_close.empty();
-    bool draw_minute = have_min;
-    if (_chart_mode == 1 && have_day) draw_minute = false;
-    if (_chart_mode == 0 && !have_min && have_day) draw_minute = false;
+    // 覆盖层统一显隐 (图例/高低/最新价/时间刻度)
+    auto hide_overlays = [&]() {
+        for (lv_obj_t* l : _chart_ma_leg)
+            if (l) lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+        if (_chart_hilo) lv_obj_add_flag(_chart_hilo, LV_OBJ_FLAG_HIDDEN);
+        if (_chart_lastprice) lv_obj_add_flag(_chart_lastprice, LV_OBJ_FLAG_HIDDEN);
+        for (lv_obj_t* x : _chart_xticks)
+            if (x) lv_obj_add_flag(x, LV_OBJ_FLAG_HIDDEN);
+    };
 
-    // 均线图例仅日K视图显示
-    for (lv_obj_t* leg : _chart_ma_leg) {
-        if (!leg) continue;
-        if (draw_minute) lv_obj_add_flag(leg, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_clear_flag(leg, LV_OBJ_FLAG_HIDDEN);
+    // 当前视图的 K 线序列下标 (分时视图回退日K: 港美指无分时)
+    const int kl_idx = (_chart_view == 0) ? 4 : _chart_view - 1;
+    const bool have_minute = !c.minute_prices.empty();
+    const bool have_kl = !c.kl[kl_idx].empty();
+    bool draw_min = (_chart_view == 0) && have_minute;
+    const bool draw_candle = !draw_min && have_kl;
+
+    if (!draw_min && !draw_candle) {
+        px_fill(pix, W, H, COL_BG);
+        hide_overlays();
+        if (_chart_status) {
+            lv_label_set_text(_chart_status, c.ok ? "该周期暂无数据" : "行情获取失败");
+            lv_obj_clear_flag(_chart_status, LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_invalidate(_chart_canvas);
+        return;
     }
-    // 高低价仅日K视图显示
-    if (_chart_hilo) {
-        if (draw_minute) lv_obj_add_flag(_chart_hilo, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_clear_flag(_chart_hilo, LV_OBJ_FLAG_HIDDEN);
-    }
+    if (_chart_status) lv_obj_add_flag(_chart_status, LV_OBJ_FLAG_HIDDEN);
     // 指标跑马灯 (数据来自 minute/query 内嵌 qt 节点, 随图表数据一并到位)
     if (_chart_marquee)
         lv_label_set_text(_chart_marquee,
                           c.metrics.empty() ? "暂无指标" : c.metrics.c_str());
-
-    // ── 分时整幅 / 日K整幅, 由 tab 切换 (_chart_mode), 缺数据回退另一序列 ──
     px_fill(pix, W, H, COL_BG);
 
-    if (draw_minute) {
-        // 分时: 昨收基准 = 第一根分钟价之前的均线……腾讯接口无昨收字段,
-        // 用全天均价近似: 以开盘(第一值)为基准线即可表达强弱.
-        const float base = c.minute_prices.front();
+    if (draw_min) {
+        // ── 分时 (oneapp drawMinute 同款): 面积图 + 折线 + 昨收虚线 + 最新点 ──
+        const auto& ps = c.minute_prices;
+        const int n = (int)ps.size();
+        const float base = c.has_prev ? c.prev_close : ps.front();
         float hi = base, lo = base;
-        for (float v : c.minute_prices) { hi = v > hi ? v : hi; lo = v < lo ? v : lo; }
-        if (hi - lo < 0.01f) { hi = base + 0.05f; lo = base - 0.05f; }
+        for (float v : ps) { hi = v > hi ? v : hi; lo = v < lo ? v : lo; }
+        if (hi - lo < hi * 0.001f) { hi += hi * 0.001f; lo -= hi * 0.001f; }
         const float pad = (hi - lo) * 0.08f; hi += pad; lo -= pad;
 
-        const int L = 6, R = W - 6, T = 8, B = H - 8;   // 铺满: 仅留 6~8px 呼吸边
-        // 网格: 仅中轴 (2026-10-27 用户要求去掉上下两条横线)
-        px_rect(pix, W, H, L, (T + B) / 2, R, (T + B) / 2, COL_GRID);
-        // 价格→y
+        const int L = 8, R = W - 8, T = 8, B = H - 8;   // 铺满: 仅留呼吸边
         auto y_of = [&](float v) {
-            return (int)((B - T) * (hi - v) / (hi - lo)) + T;
+            return (int)((float)(B - T) * (hi - v) / (hi - lo)) + T;
         };
-        // 开盘/昨收基准线不画 (用户要求去掉)
-        // 分时折线 (涨红跌绿, 对基准)
-        const uint32_t line_col = c.minute_prices.back() >= base ? COL_UP : COL_DOWN;
-        const int n = (int)c.minute_prices.size();
-        int px_ = L, py_ = y_of(c.minute_prices[0]);
-        for (int i = 1; i < n; i++) {
-            const int x = L + (R - L) * i / (n - 1 > 0 ? n - 1 : 1);
-            const int y = y_of(c.minute_prices[i]);
-            px_line(pix, W, H, px_, py_, x, y, line_col);
-            px_ = x; py_ = y;
+        auto x_of = [&](int i) {
+            return L + (int)((float)(R - L) * i / (n - 1 > 0 ? n - 1 : 1));
+        };
+        // 网格: 仅中轴 (2026-10-27 用户定稿)
+        px_rect(pix, W, H, L, (T + B) / 2, R, (T + B) / 2, COL_GRID);
+        // 昨收基准虚线 (oneapp 同款)
+        {
+            const int py = y_of(base);
+            for (int x = L; x < R; x += 14) px_rect(pix, W, H, x, py, x + 7, py, COL_AXIS);
         }
-    } else if (have_day) {
-        // 日K: 全量 250 根 (~1 年), 可视窗口 _kline_win 根锚定最新 (2026-10-27
-        // 用户要求缩放: 窗口小=放大看细节, y 轴随窗口自适应). MA 全量预计算后
-        // 只画窗口段 (均线值不随窗口变). 底部成交量副图同窗口归一化.
-        const int n = (int)c.day_close.size();
+        // 涨跌色: 最新价 vs 昨收 (无昨收回退开盘首值)
+        const uint32_t line_col = ps.back() >= base ? COL_UP : COL_DOWN;
+        // 面积 (ARGB 画布无 alpha 混合 → 直接用与底色 16% 混合后的实色)
+        {
+            const uint32_t fill_col = lerp_color(COL_BG, line_col, 0.16f);
+            int prev_x = x_of(0), prev_y = y_of(ps[0]);
+            for (int i = 1; i < n; i++) {
+                const int x = x_of(i), y = y_of(ps[i]);
+                for (int cx = prev_x; cx <= x; cx++) {
+                    const float t = (x == prev_x)
+                                        ? 0.f : (float)(cx - prev_x) / (x - prev_x);
+                    const int cy = prev_y + (int)(t * (y - prev_y));
+                    px_rect(pix, W, H, cx, cy, cx, B, fill_col);
+                }
+                prev_x = x; prev_y = y;
+            }
+        }
+        // 折线
+        {
+            int px_ = x_of(0), py_ = y_of(ps[0]);
+            for (int i = 1; i < n; i++) {
+                const int x = x_of(i), y = y_of(ps[i]);
+                px_line(pix, W, H, px_, py_, x, y, line_col);
+                px_ = x; py_ = y;
+            }
+        }
+        // 最新点亮点 (十字, oneapp 同款)
+        {
+            const int lx = x_of(n - 1), ly = y_of(ps[n - 1]);
+            px_rect(pix, W, H, lx - 3, ly - 3, lx + 3, ly + 3, line_col);
+            px_rect(pix, W, H, lx - 6, ly - 1, lx + 6, ly + 1, line_col);
+            px_rect(pix, W, H, lx - 1, ly - 6, lx + 1, ly + 6, line_col);
+        }
+        // 时间轴 3 档固定 (oneapp: 09:30 / 11:30/13:00 / 15:00)
+        if (_chart_xticks[0] && _chart_xticks[1] && _chart_xticks[2]) {
+            const char* t3[3] = {"09:30", "11:30/13:00", "15:00"};
+            const int x3[3] = {L + 8, W / 2 - 70, W - 8 - 80};
+            for (int k = 0; k < 3; k++) {
+                lv_label_set_text(_chart_xticks[k], t3[k]);
+                lv_obj_set_pos(_chart_xticks[k], x3[k], CHART_TOP + H - 30);
+                lv_obj_clear_flag(_chart_xticks[k], LV_OBJ_FLAG_HIDDEN);
+            }
+            if (_chart_xticks[3])
+                lv_obj_add_flag(_chart_xticks[3], LV_OBJ_FLAG_HIDDEN);
+        }
+    } else {
+        // ── K线 (5/15/30/60分/日/周/月通用): 蜡烛+成交量+MA+右轴最新价
+        //    (oneapp drawCandle 同款; 窗口缩放保留 Tab5 用户定稿交互) ──
+        const auto& bars = c.kl[kl_idx];
+        const int n = (int)bars.size();
         int win = _kline_win > 0 ? _kline_win : n;
         if (win > n) win = n;
         if (win < 10) win = 10;
         const int start = n - win;   // 显示 [start, n)
         float hi = -1e9f, lo = 1e9f;
         for (int i = start; i < n; i++) {
-            hi = c.day_high[i] > hi ? c.day_high[i] : hi;
-            lo = c.day_low[i]  < lo ? c.day_low[i]  : lo;
+            hi = bars[i].h > hi ? bars[i].h : hi;
+            lo = bars[i].l < lo ? bars[i].l : lo;
         }
         const float pad = (hi - lo) * 0.06f; hi += pad; lo -= pad;
-        // 布局: 价格区在上 (T..PB), 成交量副图在下 (VT..VB), 中间留 12px 分隔
-        const int L = 8, R = W - 8, T = 8;
-        const int VB = H - 8;                    // 副图底
-        const int VH = (H - 2 * 8) * 22 / 100;   // 副图高 ~22%
-        const int VT = VB - VH;                  // 副图顶
-        const int PB = VT - 12;                  // 价格区底
-        auto y_of = [&](float v) { return (int)((PB - T) * (hi - v) / (hi - lo)) + T; };
-        px_rect(pix, W, H, L, PB, R, PB, COL_GRID);      // 价格区/副图分界 (上下横线已去掉)
+        // 布局: 价格区在上, 成交量副图在下; 底部留 36px 给时间轴刻度;
+        // 右缘留 118px 给最新价色块 (oneapp padR 同理)
+        const int L = 8, R = W - 118, T = 8;
+        const int VB = H - 36;                     // 副图底
+        const int VH = (H - T - 36) * 22 / 100;    // 副图高 ~22%
+        const int VT = VB - VH;                    // 副图顶
+        const int PB = VT - 12;                    // 价格区底
+        auto y_of = [&](float v) {
+            return (int)((float)(PB - T) * (hi - v) / (hi - lo)) + T;
+        };
+        px_rect(pix, W, H, L, PB, R, PB, COL_GRID);   // 价格区/副图分界
         float vmax = 0;
         for (int i = start; i < n; i++)
-            vmax = c.day_volume[i] > vmax ? c.day_volume[i] : vmax;
+            vmax = bars[i].v > vmax ? bars[i].v : vmax;
         const int step = (R - L) / win;
         const int body_w = step * 3 / 5 > 3 ? step * 3 / 5 : 3;
         auto x_of = [&](int i) { return L + step * (i - start) + step / 2; };
         for (int i = start; i < n; i++) {
             const int x = x_of(i);
-            const bool up = c.day_close[i] >= c.day_open[i];
+            const bool up = bars[i].c >= bars[i].o;
             const uint32_t col = up ? COL_UP : COL_DOWN;
-            const int yh = y_of(c.day_high[i]), yl = y_of(c.day_low[i]);
-            int yo = y_of(c.day_open[i]), yc = y_of(c.day_close[i]);
+            const int yh = y_of(bars[i].h), yl = y_of(bars[i].l);
+            int yo = y_of(bars[i].o), yc = y_of(bars[i].c);
             if (yo > yc) { int t = yo; yo = yc; yc = t; }
             px_line(pix, W, H, x, yh, x, yl, col);          // 影线
-            px_rect(pix, W, H, x - body_w / 2, yo, x + body_w / 2, yc > yo ? yc : yo + 1, col);
+            px_rect(pix, W, H, x - body_w / 2, yo, x + body_w / 2,
+                    yc > yo ? yc : yo + 1, col);
             // 成交量柱 (与蜡烛同色, 副图内归一化)
-            if (vmax > 0 && c.day_volume[i] > 0) {
-                const int bh = (int)((VH - 6) * c.day_volume[i] / vmax);
+            if (vmax > 0 && bars[i].v > 0) {
+                const int bh = (int)((float)(VH - 6) * bars[i].v / vmax);
                 px_rect(pix, W, H, x - body_w / 2, VB - bh, x + body_w / 2, VB, col);
             }
         }
         // MA5/10/20 均线: 全量数据滑窗预计算 (窗口左缘也有值), 再画窗口段.
-        const uint32_t ma_col[3] = {0xF1C40F, 0xE91E63, 0x3498DB};  // 黄/品红/蓝
-        const int ma_period[3] = {5, 10, 20};
-        for (int k = 0; k < 3; k++) {
-            const int p = ma_period[k];
-            if (n < p) continue;
-            float sum = 0;
-            for (int i = 0; i < p; i++) sum += c.day_close[i];
-            int mx = -1, my = -1;
-            for (int i = p - 1; i < n; i++) {
-                if (i > p - 1) sum += c.day_close[i] - c.day_close[i - p];
-                if (i < start) continue;          // 窗口外只推进滑窗不画
-                const int x = x_of(i);
-                const int y = y_of(sum / (float)p);
-                if (mx >= 0) px_line(pix, W, H, mx, my, x, y, ma_col[k]);
-                mx = x; my = y;
+        {
+            const uint32_t ma_col[3] = {0xF1C40F, 0xE91E63, 0x3498DB};  // 黄/品红/蓝
+            const int ma_period[3] = {5, 10, 20};
+            for (int k = 0; k < 3; k++) {
+                const int p = ma_period[k];
+                if (n < p) continue;
+                float sum = 0;
+                for (int i = 0; i < p; i++) sum += bars[i].c;
+                int mx = -1, my = -1;
+                for (int i = p - 1; i < n; i++) {
+                    if (i > p - 1) sum += bars[i].c - bars[i - p].c;
+                    if (i < start) continue;          // 窗口外只推进滑窗不画
+                    const int x = x_of(i);
+                    const int y = y_of(sum / (float)p);
+                    if (mx >= 0) px_line(pix, W, H, mx, my, x, y, ma_col[k]);
+                    mx = x; my = y;
+                }
+            }
+        }
+        // MA 图例 (仅 K线视图)
+        for (lv_obj_t* leg : _chart_ma_leg)
+            if (leg) lv_obj_clear_flag(leg, LV_OBJ_FLAG_HIDDEN);
+        // 右轴最新价 (oneapp 同款): 虚线 + 色块标签
+        {
+            const bool up = bars[n - 1].c >= bars[n - 1].o;
+            const uint32_t last_col = up ? COL_UP : COL_DOWN;
+            const int last_y = y_of(bars[n - 1].c);
+            for (int x = L; x < R; x += 14)
+                px_rect(pix, W, H, x, last_y, x + 7, last_y, last_col);
+            if (_chart_lastprice) {
+                lv_obj_set_style_bg_color(_chart_lastprice, lv_color_hex(last_col), 0);
+                lv_label_set_text(_chart_lastprice, fin_fmt(bars[n - 1].c).c_str());
+                int ly = last_y - 14;
+                if (ly < T) ly = T;
+                if (ly > PB - 30) ly = PB - 30;
+                lv_obj_set_pos(_chart_lastprice, W - 112, CHART_TOP + ly);
+                lv_obj_clear_flag(_chart_lastprice, LV_OBJ_FLAG_HIDDEN);
             }
         }
         // 窗口内最高/最低价 (右上角; 浮点必须 snprintf — LVGL printf 无 %f)
         if (_chart_hilo) {
             float wh = -1e9f, wl = 1e9f;
             for (int i = start; i < n; i++) {
-                wh = c.day_high[i] > wh ? c.day_high[i] : wh;
-                wl = c.day_low[i]  < wl ? c.day_low[i]  : wl;
+                wh = bars[i].h > wh ? bars[i].h : wh;
+                wl = bars[i].l < wl ? bars[i].l : wl;
             }
             char b[96];
-            std::snprintf(b, sizeof b, "最高 %.2f   最低 %.2f   (%d 日)", wh, wl, win);
+            std::snprintf(b, sizeof b, "最高 %s   最低 %s   (%d 根)",
+                          fin_fmt(wh).c_str(), fin_fmt(wl).c_str(), win);
             lv_label_set_text(_chart_hilo, b);
+            lv_obj_clear_flag(_chart_hilo, LV_OBJ_FLAG_HIDDEN);
+        }
+        // 时间轴刻度 4 档 (oneapp kDt 同款)
+        if (_chart_xticks[0]) {
+            for (int k = 0; k < 4; k++) {
+                if (!_chart_xticks[k]) break;
+                const int i = (int)((float)(n - 1) * k / 3);
+                lv_label_set_text(_chart_xticks[k], kdt_label(bars[i].d).c_str());
+                int tx = x_of(i) - 40;
+                if (tx < 16) tx = 16;
+                if (tx > W - 120) tx = W - 120;
+                lv_obj_set_pos(_chart_xticks[k], tx, CHART_TOP + H - 30);
+                lv_obj_clear_flag(_chart_xticks[k], LV_OBJ_FLAG_HIDDEN);
+            }
         }
     }
 
     lv_obj_invalidate(_chart_canvas);
 }
 
-// 日K 可视窗口缩放 (UI 线程, 已持 LVGL 锁): win ∈ [40, 数据根数], 步进 40.
-// 非日K 视图下点击自动切到日K (tab 选中态同步).
+// K线可视窗口缩放 (UI 线程, 已持 LVGL 锁): win ∈ [40, 数据根数], 步进 40.
+// 分时视图下点击自动切到日K (页签选中态同步).
 void AppStocks::_zoomKline(int delta)
 {
     ChartData c;
@@ -1757,42 +2139,71 @@ void AppStocks::_zoomKline(int delta)
         std::lock_guard<std::mutex> lk(_chart_mu);
         c = _chart;
     }
-    if (c.day_close.empty()) return;
-    const int n = (int)c.day_close.size();
-    int win = _kline_win + delta;
+    const int kl_idx = (_chart_view == 0) ? 4 : _chart_view - 1;
+    if (kl_idx < 0 || kl_idx >= CHART_KL_N || c.kl[kl_idx].empty()) return;
+    const int n = (int)c.kl[kl_idx].size();
+    int win = (_kline_win > 0 ? _kline_win : n) + delta;
     if (win < 40) win = 40;
     if (win > n) win = n;
-    const bool mode_changed = (_chart_mode != 1);
+    const bool mode_changed = (_chart_view == 0);   // 分时视图点缩放 → 切日K
     if (win == _kline_win && !mode_changed) return;
     _kline_win = win;
     if (mode_changed) {
-        _chart_mode = 1;
-        for (int i = 0; i < 2; i++)
+        _chart_view = 5;   // 日K
+        for (int i = 0; i < CHART_V_N; i++)
             if (_chart_tab_btn[i]) {
-                if (i == 1) lv_obj_add_state(_chart_tab_btn[i], LV_STATE_CHECKED);
+                if (i == 5) lv_obj_add_state(_chart_tab_btn[i], LV_STATE_CHECKED);
                 else        lv_obj_clear_state(_chart_tab_btn[i], LV_STATE_CHECKED);
             }
     }
     _drawChartCanvas(c);
 }
 
-// 分时/日K tab 点击 (UI 线程, 已持 LVGL 锁): 换模式 + 同步两钮选中态 + 重绘.
-// CHECKABLE 会把点中的钮自动翻转, 点已选中的要把状态翻回选中.
-void AppStocks::_onChartTab(int mode, lv_obj_t* btn)
+// 8 周期页签点击 (UI 线程, 已持 LVGL 锁): 换视图 + 同步选中态 + 重绘.
+// 该周期还没拉过数据 → 懒加载 (oneapp ensureKline 同款); CHECKABLE 会把
+// 点中的钮自动翻转, 点已选中的要把状态翻回选中.
+void AppStocks::_onChartTab(int view, lv_obj_t* btn)
 {
     if (!btn) return;
-    if (mode == _chart_mode) {
+    if (view == _chart_view) {
         lv_obj_add_state(btn, LV_STATE_CHECKED);
         return;
     }
-    _chart_mode = mode;
-    for (lv_obj_t* b : _chart_tab_btn)
-        if (b) lv_obj_clear_state(b, LV_STATE_CHECKED);
-    lv_obj_add_state(btn, LV_STATE_CHECKED);
+    _chart_view = view;
+    _kline_win = 0;   // 切视图窗口复位全量
+    for (int i = 0; i < CHART_V_N; i++)
+        if (_chart_tab_btn[i]) {
+            if (i == view) lv_obj_add_state(_chart_tab_btn[i], LV_STATE_CHECKED);
+            else           lv_obj_clear_state(_chart_tab_btn[i], LV_STATE_CHECKED);
+        }
     ChartData c;
     {
         std::lock_guard<std::mutex> lk(_chart_mu);
         c = _chart;
+    }
+    if (view >= 1 && view - 1 < CHART_KL_N && c.kl[view - 1].empty()) {
+        // 该周期首次点按 → 拉数据 (worker 完成置 _chart_ready → onRunning 重绘)
+        if (_chart_pixels) {
+            px_fill(_chart_pixels, CHART_W, CHART_H, 0x0A1610);
+            if (_chart_canvas) lv_obj_invalidate(_chart_canvas);
+        }
+        for (lv_obj_t* l : _chart_ma_leg)
+            if (l) lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+        if (_chart_hilo) lv_obj_add_flag(_chart_hilo, LV_OBJ_FLAG_HIDDEN);
+        if (_chart_lastprice) lv_obj_add_flag(_chart_lastprice, LV_OBJ_FLAG_HIDDEN);
+        for (lv_obj_t* x : _chart_xticks)
+            if (x) lv_obj_add_flag(x, LV_OBJ_FLAG_HIDDEN);
+        if (_chart_status) {
+            lv_label_set_text(_chart_status, "加载中…");
+            lv_obj_clear_flag(_chart_status, LV_OBJ_FLAG_HIDDEN);
+        }
+        std::string code;
+        {
+            std::lock_guard<std::mutex> lk(_chart_mu);
+            code = _chart_code;
+        }
+        if (!code.empty()) _trySpawnViewWorker(view, code);
+        return;
     }
     _drawChartCanvas(c);
 }
@@ -1803,6 +2214,7 @@ void AppStocks::_refreshUiFromItems()
 {
     LvglLockGuard lock;
     if (!_scr) return;
+    _clearDelPending();   // 列表重排会重绑卡位下标, 挂起的删除确认态作废
     std::vector<StockItem> snapshot;
     {
         std::lock_guard<std::mutex> lk(_items_mu);
@@ -1820,8 +2232,8 @@ void AppStocks::_refreshUiFromItems()
         else                  lv_obj_add_flag(_empty_label, LV_OBJ_FLAG_HIDDEN);
     }
 
-    // 排序: 有行情的在前按涨跌幅降序; 无行情 (未拉到/停牌) 排最后保持列表序.
-    // (oneapp 保持自选顺序, Tab5 沿用 2026-10-27 用户定稿的涨跌排序)
+    // 排序: 有行情的在前按涨跌幅降序 (oneapp 2026-11-19 同款); 无行情
+    // (未拉到/停牌) 沉底保持列表序.
     std::vector<int> order(snapshot.size());
     for (int i = 0; i < (int)order.size(); i++) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
@@ -1854,7 +2266,6 @@ void AppStocks::_refreshUiFromItems()
             lv_label_set_text(_card_name[i], st.name.c_str());
             lv_label_set_text(_card_price[i], "--");
             lv_label_set_text(_card_chg[i], "");
-            lv_label_set_text(_card_amt[i], "");
             continue;
         }
 
@@ -1875,21 +2286,18 @@ void AppStocks::_refreshUiFromItems()
             bg = lerp_color(up ? UP_DARK : DOWN_DARK, up ? C_UP() : C_DOWN(), t);
         }
         const uint32_t fg  = (up || down) ? 0xFFFFFF : C_TEXT();
-        const uint32_t fg2 = (up || down) ? 0xFFFFFF : C_DIM();
         lv_obj_set_style_bg_color(card, lv_color_hex(bg), 0);
         lv_obj_set_style_text_color(_card_name[i],  lv_color_hex(fg), 0);
         lv_obj_set_style_text_color(_card_price[i], lv_color_hex(fg), 0);
         lv_obj_set_style_text_color(_card_chg[i],   lv_color_hex(fg), 0);
-        lv_obj_set_style_text_color(_card_amt[i],   lv_color_hex(fg2), 0);
 
         lv_label_set_text(_card_name[i], st.name.c_str());
-        char buf[24];
+        char buf[48];
         snprintf(buf, sizeof(buf), "%.2f", st.price);
         lv_label_set_text(_card_price[i], buf);
-        snprintf(buf, sizeof(buf), "%+.2f%%", st.chg);
+        // 「+x.xx  +y.yy%」合并一行 (oneapp fchg 同款)
+        snprintf(buf, sizeof(buf), "%+.2f  %+.2f%%", st.pchg, st.chg);
         lv_label_set_text(_card_chg[i], buf);
-        snprintf(buf, sizeof(buf), "%+.2f", st.pchg);
-        lv_label_set_text(_card_amt[i], buf);
     }
     // 收缩: 删除自选后多余卡位隐藏 (卡位只增不减)
     for (int i = n; i < (int)_cards.size(); i++)
@@ -1900,12 +2308,12 @@ void AppStocks::_refreshUiFromItems()
     if (_add_tile) {
         const int slot = n;
         lv_obj_set_pos(_add_tile, GRID_X0 + (slot % GRID_COLS) * (CARD_W + GRID_GAP),
-                       24 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
+                       12 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
     }
     if (_em_tile) {
         const int slot = n + 1;
         lv_obj_set_pos(_em_tile, GRID_X0 + (slot % GRID_COLS) * (CARD_W + GRID_GAP),
-                       24 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
+                       12 + (slot / GRID_COLS) * (CARD_H + GRID_GAP));
     }
 }
 
