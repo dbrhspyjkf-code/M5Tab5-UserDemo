@@ -562,11 +562,12 @@ void AppHome::onOpen()
         mk_lbl(card, zh_font_md(), theme::cur().text_hi, "OPi", LV_ALIGN_TOP_LEFT, 46, 14);
         _opi_ip     = mk_lbl(card, zh_font_md(), theme::cur().text_dim, "--", LV_ALIGN_TOP_LEFT, 128, 14);
         _opi_uptime = mk_lbl(card, zh_font_md(), theme::cur().text_dim, "--", LV_ALIGN_TOP_RIGHT, -24, 14);
-        // 温度挂 header 行 IP 右侧 (2026-12-15 用户指定; 阈值变色, 风扇已去)
+        // 温度挂 header 行 IP 右侧 (2026-12-15 用户指定; 风扇已去).
+        // 颜色与 IP 一致用 text_dim (2026-12-15 用户指定, 不再按温度阈值变色)
         // IP 预留 128..380 (LAN 地址 ≤15 字符), 温度固定 x=400 不与 IP 相接
         _opi_temp = lv_label_create(card);
         lv_obj_set_style_text_font(_opi_temp, zh_font_md(), 0);
-        lv_obj_set_style_text_color(_opi_temp, lv_color_hex(theme::cur().ok), 0);
+        lv_obj_set_style_text_color(_opi_temp, lv_color_hex(theme::cur().text_dim), 0);
         lv_label_set_text(_opi_temp, "--℃");
         lv_obj_set_pos(_opi_temp, 400, 14);
 
@@ -1303,10 +1304,9 @@ void AppHome::_updateOpiWidgets()
     lv_label_set_text(_opi_mod[2].val, v);
     set_bar(_opi_mod[2].bar, _opi.swap_pct, 70, 85);
 
-    // 温度格: 数值按阈值变色 (风扇状态已去掉, 2026-10-28 用户要求)
+    // 温度: header 行 text_dim (与 IP 同色, 2026-12-15 用户指定; 不再阈值变色)
     snprintf(v, sizeof(v), "%.0f℃", _opi.temp);
     lv_label_set_text(_opi_temp, v);
-    lv_obj_set_style_text_color(_opi_temp, lv_color_hex(tier(_opi.temp, 60, 75)), 0);
 }
 
 void AppHome::onClose()
