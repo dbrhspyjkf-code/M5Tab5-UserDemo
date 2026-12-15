@@ -542,38 +542,10 @@ void AppHome::onOpen()
             static_cast<AppHome*>(lv_event_get_user_data(e))->_openNewsDialog();
         }, LV_EVENT_LONG_PRESSED, this);
     }
-    {   // 05 健康卡 (hermes /api/health, iPhone 快捷指令推送; 2026-10-31 用户
-        // 指定加在 OPi 卡上方): 3x2 六指标 — 标签 sm 暗色 + 数值 md 放大 1.25x
-        lv_obj_t* card = row_card(465, 143, theme::cur().card[3], theme::cur().border);
-        static const char* const kHLabels[kHealthCells] = {
-            "步数", "步行距离", "心率", "血氧",
-            "呼吸速率", "活动能量", "爬楼层", "睡眠"};
-        for (int i = 0; i < kHealthCells; i++) {
-            const int col = i % 4, row = i / 4;   // 4x2 (2026-10-31 加爬楼/睡眠)
-            const int cx = 26 + col * 205, cy = 20 + row * 56;
-            mk_lbl(card, zh_font_sm(), theme::cur().text_dim, kHLabels[i],
-                   LV_ALIGN_TOP_LEFT, cx, cy);
-            _dash_h_val[i] = mk_lbl(card, zh_font_lg(), theme::cur().text_hi, "-",
-                                    LV_ALIGN_TOP_LEFT, cx, cy + 24);
-        }
-        // 数据时间 (updated_at 的 HH:MM, 数据新鲜度一眼可见) — 右上角:
-        // 右下角曾与睡眠值 (4x2 格第 8 格恰在右下) 重叠 (2026-11-03 用户
-        // 实锤); 右上角与 OPi 卡右上角运行时长同款式, x 范围与"血氧"标签
-        // (641..683) 不相交 (time ≈738..783)
-        _dash_h_time = mk_lbl(card, zh_font_sm(), theme::cur().text_dim, "--:--",
-                              LV_ALIGN_TOP_RIGHT, -24, 2);
-        // 长按打开健康 app (app_installer 注入回调; 新闻卡长按同款接法)
-        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(card, [](lv_event_t* e) {
-            auto* self = static_cast<AppHome*>(lv_event_get_user_data(e));
-            if (self->_open_health_cb) self->_open_health_cb();
-        }, LV_EVENT_LONG_PRESSED, this);
-    }
-    {   // 06 OrangePi 宽卡: header + 3x2 module grid（阈值变色条, 参考
+    {   // 05 OrangePi 宽卡: header + 3x2 module grid（阈值变色条, 参考
         // Mac 的 orange-pi.widget; 温度格无条, 显示风扇状态）— 渐变最深一张
-        // 2026-10-31 用户定稿: 首屏 4 卡 (各 143, 总高含行距 = 主卡 608),
-        // OPi 卡 y=620 滚动露出 (滚动容器本为此设计)
-        lv_obj_t* card = row_card(620, 212, theme::cur().card[3], theme::cur().border);
+        // 2026-12-15 健康卡移除 (用户指定), OPi 卡自 y=620 上移补位到 465
+        lv_obj_t* card = row_card(465, 212, theme::cur().card[3], theme::cur().border);
 
         _opi_dot = lv_obj_create(card);
         lv_obj_set_size(_opi_dot, 12, 12);
@@ -812,13 +784,6 @@ void AppHome::onRunning()
         if (_dash_ds)  lv_label_set_text(_dash_ds,  _dash_ds_txt.c_str());
         if (_dash_ag1) lv_label_set_text(_dash_ag1, _dash_ag1_txt.c_str());
         if (_dash_ag2) lv_label_set_text(_dash_ag2, _dash_ag2_txt.c_str());
-        for (int i = 0; i < kHealthCells; i++)
-            if (_dash_h_val[i]
-                && _dash_h_txt[i].compare(lv_label_get_text(_dash_h_val[i])) != 0)
-                lv_label_set_text(_dash_h_val[i], _dash_h_txt[i].c_str());
-        if (_dash_h_time
-            && _dash_h_time_txt.compare(lv_label_get_text(_dash_h_time)) != 0)
-            lv_label_set_text(_dash_h_time, _dash_h_time_txt.c_str());
 
         if (_opi_mod[0].val) _updateOpiWidgets();
     }
@@ -1291,47 +1256,6 @@ void AppHome::_fetch_dashboard()
                 }
             }
         }
-        // 健康卡 6 指标 (hermes /api/health; 缺类型显示 "-", 拉取失败保持旧值)
-        std::string h_txt[kHealthCells];
-        std::string h_time = "--:--";
-        if (auto j = pick(GetHAL()->httpGet(base + "/api/health").body); !j.is_null()) {
-            auto types = (j.contains("types") && j["types"].is_object())
-                         ? j["types"] : PsramJson::object();
-            // {type, 单位, 小数位}: 与卡内 3x2 顺序一致
-            struct HM { const char* t; const char* u; int dec; };
-            static const HM hm[kHealthCells] = {
-                {"step_count", " 步", 0},
-                {"walking_running_distance", " km", 2},
-                {"heart_rate", " bpm", 0},
-                {"blood_oxygen_saturation", " %", 0},
-                {"respiratory_rate", " 次/分", 1},
-                {"active_energy_burned", " kcal", 0},
-                {"flights_climbed", " 层", 0},
-                {"sleep_analysis", "", -2},   // 分钟 → "h:mm 小时"
-            };
-            {
-                std::string ua = j.value("updated_at", std::string());
-                if (ua.size() >= 16) h_time = ua.substr(11, 5);
-            }
-            for (int i = 0; i < kHealthCells; i++) {
-                h_txt[i] = "-";
-                if (!types.contains(hm[i].t) || !types[hm[i].t].is_object()) continue;
-                const auto& e = types[hm[i].t];
-                if (!e.contains("value")) continue;
-                double v = 0;
-                if (e["value"].is_number()) v = e["value"].get<double>();
-                else if (e["value"].is_string()) v = atof(e["value"].get<std::string>().c_str());
-                else continue;
-                char buf[24];
-                if (hm[i].dec == -2)   // 睡眠: 分钟 → "7:32 小时"
-                    snprintf(buf, sizeof(buf), "%d:%02d 小时",
-                             (int)(v / 60), ((int)v) % 60);
-                else if (hm[i].dec == 0) snprintf(buf, sizeof(buf), "%d%s", (int)llround(v), hm[i].u);
-                else snprintf(buf, sizeof(buf), "%.*f%s", hm[i].dec, v, hm[i].u);
-                h_txt[i] = buf;
-            }
-        }
-
         std::lock_guard<std::mutex> lk(_dash_mutex);
         _dash_glm_txt = glm_txt;
         _dash_glm2_txt = glm_sub;
@@ -1345,9 +1269,6 @@ void AppHome::_fetch_dashboard()
         _dash_ds_txt  = ds_txt;
         _dash_ag1_txt = ag1.empty() ? "今日无提醒/行程" : ag1;
         _dash_ag2_txt = ag2;
-        for (int i = 0; i < kHealthCells; i++)
-            if (!h_txt[i].empty()) _dash_h_txt[i] = h_txt[i];   // 空=拉取失败保旧值
-        if (h_time != "--:--") _dash_h_time_txt = h_time;
         _opi          = od;
     });
 }

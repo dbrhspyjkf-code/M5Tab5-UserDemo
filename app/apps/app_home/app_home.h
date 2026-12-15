@@ -33,9 +33,6 @@ public:
     using OpenEmailCb = std::function<void()>;
     void setOpenEmailHandler(OpenEmailCb cb) { _open_email = std::move(cb); }
 
-    // 收音机后台播放状态 (app_installer 注入): 返回播放中的台名, 未播返回
-    // 空串。主页状态栏据此显示/隐藏音符图标 (点按回收音机页)。
-    void setOpenHealthHandler(std::function<void()> cb) { _open_health_cb = std::move(cb); }
     // 提醒/日程卡点击直达日程 app (installer 注入; 2026-12-01, web 未注入=无操作)
     void setOpenScheduleHandler(std::function<void()> cb) { _open_sched_cb = std::move(cb); }
     // 油管后台播放 ♪ 图标 (2026-11-06): getter 返回 "YT·标题" 或 "" (同收音机) +
@@ -117,17 +114,9 @@ private:
     lv_obj_t*  _dash_ds  = nullptr;
     lv_obj_t*  _dash_ag1 = nullptr;
     lv_obj_t*  _dash_ag2 = nullptr;
-    // 健康卡 (hermes /api/health): 3x2 六指标 — 步数/步行距离/心率/血氧/
-    // 呼吸速率/活动能量; worker 写 _dash_h_txt, onRunning 应用 (同 _dash 模式)
-    static constexpr int kHealthCells = 8;
-    lv_obj_t*  _dash_h_val[kHealthCells] = {};
-    lv_obj_t*  _dash_h_time = nullptr;   // 卡右下角数据时间 (updated_at HH:MM)
-    std::function<void()> _open_health_cb;    // 健康卡长按 → 打开健康 app (installer 注入)
     std::function<void()> _open_sched_cb;     // 提醒/日程卡点击 → 打开日程 app (installer 注入)
     uint32_t   _last_dash_ms = 0;
     std::string _dash_glm_txt, _dash_glm2_txt, _dash_ds_txt, _dash_ag1_txt, _dash_ag2_txt;
-    std::string _dash_h_txt[kHealthCells];   // 已格式化含单位; 缺数据 "-"
-    std::string _dash_h_time_txt;            // "HH:MM" / "--:--"
     std::string _dash_sent_en_txt;
     std::string _hero_sent_en_txt, _hero_sent_cn_txt;  // hero 每日一句 (独立于轮播数据源)
     // 轮播: 新闻多源条目 (2026-11-05 起 /news/feeds 按设置选源轮转交错,
