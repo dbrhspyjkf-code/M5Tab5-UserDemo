@@ -53,8 +53,10 @@ private:
     static constexpr int SCREEN_H    = 720;
     // 顶栏 (三页签: 自选股/指数/商品, oneapp fin-tabs 同款), 页面内容从其下开始
     static constexpr int HEADER_H    = 56;
+    // 底部信息跑马灯 (oneapp fin-ipo 同款: 指数+新股, 涨红跌绿, 恒速循环)
+    static constexpr int TICKER_H    = 40;
     // ── 指数看板页: 17 指数 3 分组 (oneapp IDX_GROUPS 同款, 2026-12-15 对齐):
-    //    A股 11 / 港股 3 / 美股 3. 卡片 4 行 = 名/价/涨跌/开高低副行, 点击开图.
+    //    A股 11 / 港股 3 / 美股 3. 卡片 3 行 = 名/价/涨跌, 点击开图.
     struct IndexDef { const char* name; const char* tencent; };  // tencent = qt.gtimg 代码
     static constexpr IndexDef kIndices[17] = {
         {"上证指数", "sh000001"}, {"深证成指", "sz399001"}, {"深证综指", "sz399106"},
@@ -71,7 +73,7 @@ private:
     struct IndexQuote {
         bool ok = false;
         float price{0}, chg_amt{0}, chg_pct{0};
-        float open{0}, high{0}, low{0}, amount{0};   // 开/高/低 + 成交额(万元, 仅A股)
+        float amount{0};   // 成交额(万元, 仅A股)
     };
     IndexQuote _index_quotes[17] = {};     // guarded by _index_mu
     std::mutex _index_mu;
@@ -80,7 +82,6 @@ private:
     lv_obj_t* _index_name[17]   {nullptr};
     lv_obj_t* _index_price[17]  {nullptr};
     lv_obj_t* _index_chg[17]    {nullptr};   // 「+x.xx  +y.yy%」合并一行 (oneapp fchg)
-    lv_obj_t* _index_sub[17]    {nullptr};   // 「开 x · 高 y · 低 z」
     lv_obj_t* _index_amt[17]    {nullptr};   // A股右上角「额 n亿」(港美为空)
     lv_obj_t* _index_page       {nullptr};  // 指数页容器
     lv_obj_t* _index_scroll     {nullptr};  // 指数页纵向滚动 (17 卡 3 分组超一屏)
@@ -96,6 +97,18 @@ private:
     void _setPage(int page);
     // 顶栏三页签 (oneapp fin-tabs: 自选股/指数/商品; 左右拨切页保留, 页签可点)
     lv_obj_t* _page_tab_btn[3] {nullptr, nullptr, nullptr};
+
+    // ── 底部信息跑马灯 (oneapp finTickerRender 同款: 17 指数 + 新股申购 合幕,
+    //    涨红跌绿分段着色, 双份内容 translate 无缝循环恒速). LVGL9 label 无
+    //    文本 recolor → 逐段独立彩色 label 排进轨道, lv_anim 平移轨道.
+    lv_obj_t*  _ticker_cont  {nullptr};   // 底部条 (1280xTICKER_H, 裁剪+背景)
+    lv_obj_t*  _ticker_track {nullptr};   // 平移轨道 (两份内容首尾相接)
+    std::string _ticker_ipo;              // 「新股申购 …」段 (ipo_direct, 打开时拉)
+    std::string _ticker_sig;              // 上次构建的内容签名 (不变不重排, 防跳变)
+    std::atomic<bool> _ipo_ready{false};
+    void _buildTicker();                  // _buildUi 末尾建底部条 (空, 有数据才显)
+    void _rebuildTicker();                // UI 线程: 按 _index_quotes+_ticker_ipo 重排
+    void _fetchIpoAsync();
 
     // ── 大宗商品·加密货币页: 23 项 5 分组 (oneapp CMD_GROUPS 同款, 2026-12-15 对齐):
     //    贵金属 6 / 基本金属 7 / 能源 3 / 农产品 5 / 加密货币 2 (gate.io 直连).
@@ -142,7 +155,6 @@ private:
         bool ok = false;
         std::string value;      // 已按 dec 精度格式化的价格串
         float chg{0}, chg_pct{0};   // 涨跌额 (昨结精确算) / 涨跌幅 %
-        std::string hilo;       // 「开 x · 高 y · 低 z」(gate 为 24h 高低)
     };
     CommodQuote _commod_quotes[23] = {};   // guarded by _commod_mu
     std::mutex _commod_mu;
@@ -156,23 +168,22 @@ private:
     lv_obj_t*  _commod_unit[23]  {nullptr};
     lv_obj_t*  _commod_price[23] {nullptr};
     lv_obj_t*  _commod_chg[23]   {nullptr};
-    lv_obj_t*  _commod_hilo[23]  {nullptr};
     void _buildCommodPage();
     void _fetchCommodAsync();
     void _commodFetchWorker();
     void _applyCommods();
 
-    // 卡片网格: 自选 4 列, 指数/商品 3 列 (卡更宽, 副行放得下). 行数随内容数
-    // 动态扩展, 纵向滚动容器承载.
+    // 卡片网格: 自选 4 列, 指数/商品 3 列 (卡更宽). 3 行紧凑卡 (2026-12-15
+    // 用户指定: 高度改小, 放 3 行就 ok), 行数随内容数扩展, 纵向滚动容器承载.
     static constexpr int GRID_COLS   = 4;
     static constexpr int MAX_CARDS   = 40;
     static constexpr int CARD_W      = 294;
-    static constexpr int CARD_H      = 213;
+    static constexpr int CARD_H      = 168;
     static constexpr int GRID_X0     = 28;   // (1280-4*294-3*16)/2
     static constexpr int GRID_GAP    = 16;
-    // 指数/商品页 3 列卡 (旧版同款几何)
+    // 指数/商品页 3 列卡
     static constexpr int IC_W        = 392;
-    static constexpr int IC_H        = 214;
+    static constexpr int IC_H        = 168;
     static constexpr int IC_COLS     = 3;
     static constexpr int IC_X0       = 32;
     static constexpr int IC_GAP_X    = 20;
