@@ -1402,6 +1402,7 @@ void AppHome::onClose()
         lv_obj_delete(_scr);
         _scr = nullptr;
     }
+    _dock_btns.clear();  // Dock 按钮随 _scr 销毁 (悬垂指针同 rebuild(), 12-16)
     _status_time  = nullptr;
     _status_date  = nullptr;
     _status_lunar = nullptr;
@@ -1877,6 +1878,8 @@ void AppHome::rebuild()
         lv_screen_load(tmp);
         lv_obj_delete(_scr);
         _scr = nullptr;
+        _dock_btns.clear();  // Dock 按钮随旧屏销毁, 留着=悬垂 (12-16 切主题重启真凶:
+                             // onOpen→_rebuildDock 对旧屏按钮 lv_obj_delete → UAF)
         onOpen();
         lv_obj_delete_async(tmp);
     } else {
