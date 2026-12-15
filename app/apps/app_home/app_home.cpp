@@ -204,6 +204,10 @@ void AppHome::_rebuildDock()
         lv_obj_set_style_text_color(lbl, lv_color_hex(theme::cur().text_hi), 0);  // 随主题(浅色主题深字)
         lv_obj_set_style_text_font(lbl, zh_font_md(), 0);  // 24px×1.25=30px 视觉
         lv_obj_set_style_transform_scale(lbl, 320, 0);   // ≈1.25x: 按钮文字再大一点 (用户指定)
+        // transform 默认 pivot=左上角 → 放大后视觉偏右下不居中 (hero 日期同款坑);
+        // 锁中心 pivot 后 CENTER 对齐即真居中 (2026-12-15 用户指出按钮文字不居中)
+        lv_obj_set_style_transform_pivot_x(lbl, LV_PCT(50), 0);
+        lv_obj_set_style_transform_pivot_y(lbl, LV_PCT(50), 0);
         lv_obj_set_style_text_opa(lbl, LV_OPA_COVER, 0);
 
         lv_obj_add_event_cb(btn, _btn_event_cb, LV_EVENT_CLICKED, &bd);

@@ -1233,7 +1233,7 @@ void AppRadio::onOpen()
 
     _tabs = lv_obj_create(_scr);
     lv_obj_set_pos(_tabs, 40, 58);
-    lv_obj_set_size(_tabs, 640, 48);
+    lv_obj_set_size(_tabs, 520, 48);   // 与右侧播放面板 (VU 卡) 同宽 (2026-12-15 用户指定)
     lv_obj_set_style_bg_opa(_tabs, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_tabs, 0, 0);
     lv_obj_set_style_pad_all(_tabs, 0, 0);
@@ -1243,7 +1243,7 @@ void AppRadio::onOpen()
     // (滚动容器会吃掉其区域内的手势, 2026-11-02 教训)。
     _list = lv_obj_create(_scr);
     lv_obj_set_pos(_list, 40, 112);
-    lv_obj_set_size(_list, 640, 528);
+    lv_obj_set_size(_list, 520, 528);   // 与右侧播放面板 (VU 卡 520) 同宽 (2026-12-15 用户指定)
     lv_obj_set_style_bg_opa(_list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_list, 0, 0);
     lv_obj_set_style_radius(_list, 0, 0);
