@@ -20,6 +20,8 @@ class AppStocks : public mooncake::AppAbility {
 public:
     AppStocks();
     void setCloseCallback(std::function<void()> cb) { _close_cb = std::move(cb); }
+    // 前台独占屏保 (radio/player/gallery 同款): 行情页盯盘期间不进屏保
+    void setBlocker(std::function<void(bool)> cb) { _block = std::move(cb); }
 
     void onCreate()  override;
     void onOpen()    override;
@@ -206,6 +208,7 @@ private:
 
     // ── State ──────────────────────────────────────────────────────────
     std::function<void()> _close_cb;
+    std::function<void(bool)> _block;   // 屏保前台独占 (installer 注入 → AppIdleScreen)
     std::vector<StockItem> _items;      // 自选股视图 (watch × quotes 合并)
     std::mutex             _items_mu;
     // 本地自选股 (NVS) + 腾讯行情缓存. 2026-11-15 去 OrangePi:

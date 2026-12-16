@@ -271,6 +271,8 @@ inline void on_install_apps()
     player->setBlocker([idle](bool b) { idle->setBlocked(b); });
     // 图库浏览照片期间同样前台独占 (屏保本身就是照片轮播, 看图时不该被它盖住)
     gallery->setBlocker([idle](bool b) { idle->setBlocked(b); });
+    // 行情页盯盘期间前台独占 (2026-12-16 用户指定: 看盘时不被屏保打断)
+    stocks->setBlocker([idle](bool b) { idle->setBlocked(b); });
 #endif
     // 后台播放: 主页状态栏音符图标读收音机流状态 (在播→显示, 点按回收音机)
     home->setNowPlayingGetter([radio]() -> std::string { return radio->streamInfo(); });

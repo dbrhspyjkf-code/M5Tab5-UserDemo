@@ -226,6 +226,9 @@ void AppStocks::onOpen()
     mclog::tagInfo(TAG, "opened");
     if (_scr) _destroyUi();  // 幂等: 清掉上次遗留的 UI (后台收尾后重开)
     _app_open.store(true);
+    // 前台独占屏保 (radio/player/gallery 同款): 行情页盯盘期间完全不进屏保
+    // (不弹照片/时钟遮盖, 也不熄屏)
+    if (_block) _block(true);
     _loadWatch();                       // 本地自选股 (NVS)
     _rebuildItemsFromWatch();           // 先出名单, 行情到了再覆盖
     _buildUi();
@@ -285,6 +288,7 @@ void AppStocks::onRunning()
     if (!foreground) {
         if (_app_open.load()) {   // 刚从前台被切走 → 收尾一次
             mclog::tagInfo(TAG, "lost foreground, cleaning up");
+            if (_block) _block(false);   // 失焦恢复常规屏保语义 (onOpen 配对)
             _teardownHardware();
             _destroyUi();
         }
@@ -309,6 +313,7 @@ void AppStocks::onClose()
     // 主页入口型关闭 (app_timer 同款顺序): 先 _close_cb 切回主页屏, 再拆
     // 钩子/删屏 —— 删的 _scr 已不是活动屏, 无 "active screen deleted" 悬垂。
     mclog::tagInfo(TAG, "closed");
+    if (_block) _block(false);   // 前台独占解除 (onOpen 配对; AppIdleScreen 侧会重置闲置计时)
     _teardownHardware();
     if (_close_cb) _close_cb();
     _destroyUi();
