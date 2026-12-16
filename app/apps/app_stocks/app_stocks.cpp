@@ -557,7 +557,7 @@ void AppStocks::_buildUi()
     lv_obj_set_style_border_width(_stocks_scroll, 0, 0);
     lv_obj_set_style_pad_all(_stocks_scroll, 0, 0);
     lv_obj_set_scroll_dir(_stocks_scroll, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(_stocks_scroll, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_scrollbar_mode(_stocks_scroll, LV_SCROLLBAR_MODE_OFF);
 
     // 空列表提示 (全部删光时显示; 平时隐藏)
     _empty_label = lv_label_create(_stocks_page);
@@ -664,7 +664,7 @@ void AppStocks::_buildIndexPage()
     lv_obj_set_style_border_width(_index_scroll, 0, 0);
     lv_obj_set_style_pad_all(_index_scroll, 0, 0);
     lv_obj_set_scroll_dir(_index_scroll, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(_index_scroll, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_scrollbar_mode(_index_scroll, LV_SCROLLBAR_MODE_OFF);
     lv_obj_clear_flag(_index_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
 
     int yc = 8;   // 分组标题/卡片行的 y 游标 (滚动容器坐标系)
@@ -1032,7 +1032,7 @@ void AppStocks::_buildCommodPage()
     lv_obj_set_style_border_width(_commod_scroll, 0, 0);
     lv_obj_set_style_pad_all(_commod_scroll, 0, 0);
     lv_obj_set_scroll_dir(_commod_scroll, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(_commod_scroll, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_scrollbar_mode(_commod_scroll, LV_SCROLLBAR_MODE_OFF);
     lv_obj_clear_flag(_commod_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
 
     int yc = 8;   // 分组标题/卡片行的 y 游标 (指数页同款布局)
