@@ -24,7 +24,6 @@
 #include "app_player/app_player.h"
 #include "app_timer/app_timer.h"
 #include "app_calendar/app_calendar.h"
-#include "app_health/app_health.h"
 #include "app_lottery/app_lottery.h"
 #include "app_gallery/app_gallery.h"
 #include "app_idea/app_idea.h"
@@ -118,9 +117,6 @@ inline void on_install_apps()
     auto cal_uptr = std::make_unique<AppCalendar>();
     AppCalendar* calendar = cal_uptr.get();  // 万年历: 工具页入口
 
-    auto hl_uptr = std::make_unique<AppHealth>();
-    AppHealth* health = hl_uptr.get();       // 健康: 工具页入口
-
     auto lo_uptr = std::make_unique<AppLottery>();
     AppLottery* lottery = lo_uptr.get();     // 双色球: 工具页入口
 
@@ -173,7 +169,6 @@ inline void on_install_apps()
 #endif
     int ti_id = mooncake::GetMooncake().installApp(std::move(ti_uptr));
     int cal_id = mooncake::GetMooncake().installApp(std::move(cal_uptr));
-    int hl_id  = mooncake::GetMooncake().installApp(std::move(hl_uptr));
     int lo_id  = mooncake::GetMooncake().installApp(std::move(lo_uptr));
     int ga_id  = mooncake::GetMooncake().installApp(std::move(ga_uptr));
     int id_id  = mooncake::GetMooncake().installApp(std::move(id_uptr));
@@ -211,10 +206,6 @@ inline void on_install_apps()
     stocks->setCloseCallback([home]() { home->restoreScreen(); });
     // 万年历同样从「工具」页打开, 上拨返回工具页.
     calendar->setCloseCallback([set_id]() {
-        mooncake::GetMooncake().openApp(set_id);
-    });
-    // 健康 (hermes /api/health) 同从「工具」页打开, 上拨返回工具页.
-    health->setCloseCallback([set_id]() {
         mooncake::GetMooncake().openApp(set_id);
     });
     // 双色球同从「工具」页打开, 上拨返回工具页.
@@ -294,7 +285,6 @@ inline void on_install_apps()
 #endif
     settings->setStocksAppId(st_id);
     settings->setCalendarAppId(cal_id);
-    settings->setHealthAppId(hl_id);
     settings->setLotteryAppId(lo_id);
     settings->setGalleryAppId(ga_id);
     // 计时器入口 2026-11-05 从主页迁到工具页
@@ -327,8 +317,7 @@ inline void on_install_apps()
     // 模拟器手势/点击自动化不稳定时用它做 UI 冒烟 (与 TAB5_THEME 同款惯例)。
 #ifdef PLATFORM_BUILD_DESKTOP
     if (const char* want = std::getenv("TAB5_OPEN_APP")) {
-        if (strcmp(want, "health") == 0) mooncake::GetMooncake().openApp(hl_id);
-        else if (strcmp(want, "lottery") == 0) mooncake::GetMooncake().openApp(lo_id);
+        if (strcmp(want, "lottery") == 0) mooncake::GetMooncake().openApp(lo_id);
         else if (strcmp(want, "tools") == 0) mooncake::GetMooncake().openApp(set_id);
         else if (strcmp(want, "calendar") == 0) mooncake::GetMooncake().openApp(cal_id);
         else if (strcmp(want, "stocks") == 0) mooncake::GetMooncake().openApp(st_id);
@@ -388,7 +377,6 @@ inline void on_install_apps()
     // 备选池 (默认隐藏, 设置·App Tab 「上屏」加入)
     home->addCandidate("timer", "计时器", ti_id);
     home->addCandidate("calendar", "万年历", cal_id);
-    home->addCandidate("health", "健康", hl_id);
     home->addCandidate("lottery", "双色球", lo_id);
     home->addCandidate("gallery", "图 库", ga_id);
     home->addCandidate("ssh", "SSH", sh_id);

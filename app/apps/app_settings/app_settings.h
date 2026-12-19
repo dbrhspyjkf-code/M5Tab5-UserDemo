@@ -47,10 +47,6 @@ public:
     // AppSsh (SSH 终端) 的 mooncake app id, 由 app_installer 注入.
     void setSshAppId(int id) { _ssh_id = id; }
 
-    // AppHealth (健康) 的 mooncake app id, 由 app_installer 注入.
-    void setHealthAppId(int id) { _health_id = id; }
-    void openHealth();  // 工具页 tile → 打开健康 app
-
     // AppLottery (双色球) 的 mooncake app id, 由 app_installer 注入.
     void setLotteryAppId(int id) { _lottery_id = id; }
     void openLottery();  // 工具页 tile → 打开双色球 app
@@ -109,7 +105,6 @@ private:
     int _reachy_id    = -1;
     int _rfid_id      = -1;
     int _ssh_id       = -1;
-    int _health_id    = -1;
     int _lottery_id   = -1;
     int _gallery_id   = -1;
     int _timer_id     = -1;
@@ -323,7 +318,6 @@ private:
     static void _toolReachy_cb(lv_event_t* e); // tools tile → open Reachy app
     static void _toolRfid_cb(lv_event_t* e);   // tools tile → open RFID 读写器
     static void _toolSsh_cb(lv_event_t* e);    // tools tile → open SSH 终端
-    static void _toolHealth_cb(lv_event_t* e); // tools tile → open 健康
     static void _toolLottery_cb(lv_event_t* e); // tools tile → open 双色球
     static void _toolGallery_cb(lv_event_t* e); // tools tile → open 图库
     static void _toolTimer_cb(lv_event_t* e);   // tools tile → open 计时器 (2026-11-05 自主页迁入)

@@ -71,9 +71,6 @@ extern lv_font_t font_zh_36;
 // LoRa/RFID/邮件/Reachy 同日弃用 calc_icon/fx_icon/unit_icon/lora_logo/reachy_icon.
 // 上述 .c 图片源文件仅存档, 不再被引用 (真机 gc-sections 自动剔除).
 
-// 健康 tile 用预渲染字形 (app_health/health_icons.c, PIL 生成)
-extern const lv_image_dsc_t hl_tile_health;
-
 // 双色球 tile 图标: 已改图形化 kind==12 (票券+红六点+蓝一点, 随主题色,
 // 2026-11-01); 原 lottery_icon.c 静态彩图无引用由 gc-sections 裁掉.
 
@@ -785,20 +782,6 @@ void AppSettings::_buildToolsPage()
                 tool_accent_line(tile, C_ACCENT, fx + 14, fy + 36, chevron_pts, 3, 5);
                 tool_accent_rect(tile, C_ACCENT, fx + 32, fy + 50, 22, 5, 2);    // "_"
                 lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
-            } else if (kind == 11) {
-                // 健康 — 预渲染实心心形 + ECG 镂空 (gen_health_icons.py, 96x96 A8,
-                // 2026-10-31 折线版被用户嫌粗糙后重制), recolor 取主题强调色.
-                const int IW = 96;
-                const int start = (TW - IW - ICON_GAP - name_w) / 2;
-                lv_obj_t* ic = lv_image_create(tile);
-                lv_image_set_src(ic, &hl_tile_health);
-                lv_obj_set_pos(ic, start, TH / 2 - IW / 2);
-                lv_obj_set_style_image_recolor(ic, lv_color_hex(C_ACCENT), 0);
-                lv_obj_set_style_image_recolor_opa(ic, LV_OPA_COVER, 0);
-                lv_obj_clear_flag(ic, LV_OBJ_FLAG_SCROLLABLE);
-                lv_obj_clear_flag(ic, LV_OBJ_FLAG_CLICKABLE);
-                lv_obj_add_flag(ic, LV_OBJ_FLAG_EVENT_BUBBLE);
-                lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
             } else if (kind == 12) {
                 // 双色球 — 票券圆角框 + 左区 3×2 六点 (红) + 中缝 + 右区 1 大点
                 // (蓝), 参考 icons8-彩票. 2026-11-01 弃静态彩图改图形化随主题色
@@ -939,7 +922,6 @@ void AppSettings::_buildToolsPage()
     make_tile(0, 0, nullptr, 130, "计算器",  _toolBtn_cb, 256, 12, -1, 5);
     make_tile(1, 0, nullptr, 130, "汇率",    _toolFx_cb, 256, 12, -1, 6);
     make_tile(2, 0, nullptr, 130, "单位换算", _toolUnit_cb, 256, 12, -1, 7);
-    make_tile(3, 0, nullptr, 130, "健康", _toolHealth_cb, 256, 12, -1, 11);
     make_tile(0, 1, nullptr, 130, "邮  件", _toolMail_cb, 256, 12, -1, 1);
     make_tile(1, 1, nullptr, 130, "万年历", _toolCalendar_cb, 256, 12, -1, 4);
     make_tile(2, 1, nullptr, 130, "SSH", _toolSsh_cb, 256, 12, -1, 10);
@@ -954,9 +936,7 @@ void AppSettings::_buildToolsPage()
     make_tile(0, 0, nullptr, 130, "计算器",  _toolBtn_cb, 256, 12, -1, 5);
     make_tile(1, 0, nullptr, 130, "汇率",    _toolFx_cb, 256, 12, -1, 6);
     make_tile(2, 0, nullptr, 130, "单位换算", _toolUnit_cb, 256, 12, -1, 7);
-    // (2026-10-31: 健康 app — hermes /api/health iPhone 快捷指令推送数据,
-    //  kind=11 心形+脉搏分支, 补 (3,0) 空位)
-    make_tile(3, 0, nullptr, 130, "健康", _toolHealth_cb, 256, 12, -1, 11);
+    // (2026-12-19: 健康 tile 已随 app_health 整体移除, (3,0) 留空)
 
     // (2026-11-01: 双色球 app — hermes /api/ssq/history 开奖/走势/对奖,
     //  用户指定 icons8 彩票图标 (彩色票券+红蓝球, 保留原色不 recolor))
@@ -1057,19 +1037,6 @@ void AppSettings::openCalendar()
 void AppSettings::_toolCalendar_cb(lv_event_t* e)
 {
     static_cast<AppSettings*>(lv_event_get_user_data(e))->openCalendar();
-}
-
-void AppSettings::openHealth()
-{
-    if (_health_id > 0) {
-        _tools_page = nullptr;   // 子 app 打开后本页随 _scr 一起由 onClose 清
-        mooncake::GetMooncake().openApp(_health_id);
-    }
-}
-
-void AppSettings::_toolHealth_cb(lv_event_t* e)
-{
-    static_cast<AppSettings*>(lv_event_get_user_data(e))->openHealth();
 }
 
 void AppSettings::openLottery()
