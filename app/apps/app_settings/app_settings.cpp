@@ -579,9 +579,10 @@ void AppSettings::_buildToolsPage()
 #ifdef PLATFORM_BUILD_WEB
     constexpr int TW = 296, TH = 160, GAP_X = 16, GAP_Y = 12, MARGIN = 24, Y0 = 20;
 #else
-    // 4 列 × 5 行一屏装下 (2026-12-02 加第 17 项 Hermes: TH 160→128, GAP_Y 12→10,
-    // Y0 20→16, 末行底 16 + 4*138 + 128 = 696 < 720, 页面仍不滚动防吞上拨)
-    constexpr int TW = 296, TH = 128, GAP_X = 16, GAP_Y = 10, MARGIN = 24, Y0 = 16;
+    // 4 列 × 4 行 (2026-12-19 健康 app 移除后 16 项, 用户指定排满 4×4:
+    // TH 128→160, GAP_Y 10→12, Y0 16→20 恢复 4 行几何,
+    // 末行底 20 + 3*172 + 160 = 696 < 720 一屏装下, 页面不滚动防吞上拨)
+    constexpr int TW = 296, TH = 160, GAP_X = 16, GAP_Y = 12, MARGIN = 24, Y0 = 20;
 #endif
     auto make_tile = [&](int col, int row, const lv_image_dsc_t* img, int img_w,
                          const char* label, lv_event_cb_t cb,
@@ -930,66 +931,59 @@ void AppSettings::_buildToolsPage()
     // (2026-11-05: 计时器入口自主页迁入工具页, web 版主页按钮位让给「想法」)
     make_tile(1, 2, nullptr, 130, "计时器", _toolTimer_cb, 256, 12, -1, 14);
 #else
-    // 行 0: 计算器 / 汇率 / 单位换算 — 图标全部走 make_tile 图形分支
-    // (kind 5/6/7), 线条随主题强调色, 原静态图 calc_icon/fx_icon/unit_icon 已弃用.
+    // 4×4 网格 (2026-12-19 健康 tile 移除后 16 项排满, 顺序 = 原 5 行布局按行
+    // 优先压缩, Hermes 自第 5 行并入末格) — 图标全部走 make_tile 图形分支,
+    // 线条随主题强调色, 原静态图 calc_icon/fx_icon/unit_icon/lora_logo 已弃用.
     // (2026-10-30: 灯阵 tile 已随 app_unit_puzzle 整体移除)
+    // 第 1 行第 1 列: 计算器 (kind=5)
     make_tile(0, 0, nullptr, 130, "计算器",  _toolBtn_cb, 256, 12, -1, 5);
+    // 第 1 行第 2 列: 汇率 (kind=6)
     make_tile(1, 0, nullptr, 130, "汇率",    _toolFx_cb, 256, 12, -1, 6);
+    // 第 1 行第 3 列: 单位换算 (kind=7)
     make_tile(2, 0, nullptr, 130, "单位换算", _toolUnit_cb, 256, 12, -1, 7);
-    // (2026-12-19: 健康 tile 已随 app_health 整体移除, (3,0) 留空)
+    // 第 1 行第 4 列: LoRa 聊天 (Unit C6L SX1262, PORT.A UART) — kind=8 电波分支
+    //   (原 lora_logo 静态图 + 手写 tile 块已弃用; 2026-10-28 金融入口移到主页后
+    //   工具页不再放金融 tile)
+    make_tile(3, 0, nullptr, 130, "LoRa Chat", _toolLoraChat_cb, 256, 12, -1, 8);
 
-    // (2026-11-01: 双色球 app — hermes /api/ssq/history 开奖/走势/对奖,
-    //  用户指定 icons8 彩票图标 (彩色票券+红蓝球, 保留原色不 recolor))
-    make_tile(2, 2, nullptr, 0, "双色球", _toolLottery_cb, 256, 12, -1, 12);
-
-    // 第 2 行第 1 列: LoRa 聊天 (Unit C6L SX1262, PORT.A UART) — kind=8 电波分支,
-    // 线条随主题强调色 (原 lora_logo 静态图 + 手写 tile 块已弃用).
-    make_tile(0, 1, nullptr, 130, "LoRa Chat", _toolLoraChat_cb, 256, 12, -1, 8);
-
-    // 第 3 行: 邮件 (调 hermes :8766/unread_emails 显示未读列表), kind=1 信封分支
-    make_tile(2, 1, nullptr, 130, "邮  件", _toolMail_cb, 256, 12, -1, 1);
-
-    // (2026-10-28: 金融入口移到主页底部按钮, 工具页不再放)
-
-    // 第 3 行第 1 列: Reachy 仪表盘 (调 Reachy :8042/api/* 等接口, 5 tab 只读)
+    // 第 2 行第 1 列: RFID 读写器 (Unit NFC / MFRC522, PORT A I2C 0x28)
+    //   图标走 kind=2 分支: 3 个同心圆环 + 中心芯片, 象征 NFC 感应
+    make_tile(0, 1, nullptr, 130, "RFID", _toolRfid_cb, 256, 12, -1, 2);
+    // 第 2 行第 2 列: 邮件 (调 hermes :8766/unread_emails 显示未读列表), kind=1 信封分支
+    make_tile(1, 1, nullptr, 130, "邮  件", _toolMail_cb, 256, 12, -1, 1);
+    // 第 2 行第 3 列: 万年历 — kind=4 日历分支, 线条随主题强调色
+    //   (原 calendar_icon 静态图已弃用)
+    make_tile(2, 1, nullptr, 130, "万年历", _toolCalendar_cb, 256, 12, -1, 4);
+    // 第 2 行第 4 列: Reachy 仪表盘 (调 Reachy :8042/api/* 等接口, 5 tab 只读)
     //   kind=9 机器人分支; 2026-10-27 用户要求由「YRobot 控制台」改名「Reachy」,
     //   原 reachy_icon 静态图弃用.
-    make_tile(0, 2, nullptr, 130, "Reachy", _toolReachy_cb, 256, 12, -1, 9);
-    //   kind=4 日历分支, 线条随主题强调色 (原 calendar_icon 静态图已弃用)
-    //   2026-10-28: 移到 (3,1) 补金融入口移除后的空位
-    make_tile(3, 1, nullptr, 130, "万年历", _toolCalendar_cb, 256, 12, -1, 4);
+    make_tile(3, 1, nullptr, 130, "Reachy", _toolReachy_cb, 256, 12, -1, 9);
 
-    // 第 2 行第 3 列: RFID 读写器 (Unit NFC / MFRC522, PORT A I2C 0x28)
-    //   图标走 kind=2 分支: 3 个同心圆环 + 中心芯片, 象征 NFC 感应
-    make_tile(1, 1, nullptr, 130, "RFID", _toolRfid_cb, 256, 12, -1, 2);
-
-    // 第 3 行第 2 列: SSH 终端 (libssh 0.11.5 + mbedtls, 移植 Tab5_SSH_Client)
+    // 第 3 行第 1 列: SSH 终端 (libssh 0.11.5 + mbedtls, 移植 Tab5_SSH_Client)
     //   图标走 kind=10 分支: 终端窗框 + ">_" 提示符
-    make_tile(1, 2, nullptr, 130, "SSH", _toolSsh_cb, 256, 12, -1, 10);
-
-    // 第 3 行第 4 列: 图库 (共享相簿「壁纸」浏览, hermes :8766/gallery/*)
+    make_tile(0, 2, nullptr, 130, "SSH", _toolSsh_cb, 256, 12, -1, 10);
+    // 第 3 行第 2 列: 双色球 (2026-11-01: hermes /api/ssq/history 开奖/走势/对奖,
+    //   用户指定 icons8 彩票图标 (彩色票券+红蓝球, 保留原色不 recolor)) kind=12
+    make_tile(1, 2, nullptr, 0, "双色球", _toolLottery_cb, 256, 12, -1, 12);
+    // 第 3 行第 3 列: 图库 (共享相簿「壁纸」浏览, hermes :8766/gallery/*)
     //   图标走 kind=13 分支: 相框 + 双山 + 太阳; 2026-11-02 补最后空位
-    make_tile(3, 2, nullptr, 130, "照  片", _toolGallery_cb, 256, 12, -1, 13);
+    make_tile(2, 2, nullptr, 130, "照  片", _toolGallery_cb, 256, 12, -1, 13);
+    // 第 3 行第 4 列: 计时器 (2026-11-05 入口从主页迁入, 主页按钮位让给「想法」)
+    //   图标走 kind=14 秒表分支
+    make_tile(3, 2, nullptr, 130, "计时器", _toolTimer_cb, 256, 12, -1, 14);
 
-    // 第 4 行第 1 列: 计时器 (2026-11-05 入口从主页迁入, 主页按钮位让给「想法」;
-    //   页面纵向可滚动, 第 4 行直接滚出来) 图标走 kind=14 秒表分支
-    make_tile(0, 3, nullptr, 130, "计时器", _toolTimer_cb, 256, 12, -1, 14);
-
-    // 第 4 行第 2 列: 游戏合集 (car-dash 4 个触屏小游戏移植: 翻牌/星星/扫雷/数独,
+    // 第 4 行第 1 列: 游戏合集 (car-dash 4 个触屏小游戏移植: 翻牌/星星/扫雷/数独,
     //   2026-11-06) 图标走 kind=15 手柄分支
-    make_tile(1, 3, nullptr, 130, "游 戏", _toolGames_cb, 256, 12, -1, 15);
-
-    // 第 4 行第 3 列: 油管 (car-dash 油管面板移植, Pi 中继音频版, 2026-11-06)
+    make_tile(0, 3, nullptr, 130, "游 戏", _toolGames_cb, 256, 12, -1, 15);
+    // 第 4 行第 2 列: 油管 (car-dash 油管面板移植, Pi 中继音频版, 2026-11-06)
     //   图标走 kind=16 播放键分支
-    make_tile(2, 3, nullptr, 130, "油 管", _toolYt_cb, 256, 12, -1, 16);
-
-    // 第 4 行第 4 列: 日程 (ZERO oneapp 日程卡移植, noteserver /v1/sched,
+    make_tile(1, 3, nullptr, 130, "油 管", _toolYt_cb, 256, 12, -1, 16);
+    // 第 4 行第 3 列: 日程 (ZERO oneapp 日程卡移植, noteserver /v1/sched,
     //   与想法云同账号; 2026-12-01) 图标走 kind=17 清单板分支
-    make_tile(3, 3, nullptr, 130, "日 程", _toolSchedule_cb, 256, 12, -1, 17);
-
-    // 第 5 行第 1 列: Hermes (Hermes Gadget v1 客户端, 连 OrangePi :8765/gadget,
+    make_tile(2, 3, nullptr, 130, "日 程", _toolSchedule_cb, 256, 12, -1, 17);
+    // 第 4 行第 4 列: Hermes (Hermes Gadget v1 客户端, 连 OrangePi :8765/gadget,
     //   参考 CardputerZero hermes-gadget; 2026-12-02) 图标走 kind=18 飞翼圆环分支
-    make_tile(0, 4, nullptr, 130, "Hermes", _toolHermes_cb, 256, 12, -1, 18);
+    make_tile(3, 3, nullptr, 130, "Hermes", _toolHermes_cb, 256, 12, -1, 18);
 #endif  // !PLATFORM_BUILD_WEB
 }
 
