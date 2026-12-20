@@ -307,6 +307,26 @@ private:
     lv_obj_t*      _chart_status  {nullptr};
     lv_obj_t*      _chart_marquee {nullptr};  // 指标跑马灯 (标题栏循环滚动)
     lv_obj_t*      _chart_hilo    {nullptr};  // K线窗口内最高/最低价 (右上角)
+    // ── 十字线 (oneapp 2026-12-20 同款): 点按钉住/再点取消, 按住拖动跟手,
+    //    未钉松手即隐; 仅 K 线视图 (分时无, oneapp crossMove 同限制)
+    lv_obj_t*      _chart_cross_price {nullptr};  // 右缘价格色块签 (撞最新价签时最新价让位)
+    lv_obj_t*      _chart_cross_date  {nullptr};  // 底部日期色块签 (相撞时间刻度让位)
+    lv_obj_t*      _chart_cross_info  {nullptr};  // 选中蜡烛详情行 (与指标跑马灯互换, oneapp 同)
+    int            _chart_cross_i   = -1;         // 选中根 (全量序); -1 = 无
+    bool           _chart_cross_pin = false;      // true=已钉住 (点按), false=跟手中
+    float          _chart_cross_p   = 0;          // 横线所在价
+    // 最近一次 K 线绘制落盘的几何 (触摸命中换算直接用这份, 与绘制同源不漂移;
+    // oneapp kGeom 注记: 绘制与指针命中各算一份迟早口径漂移)
+    struct ChartGeom {
+        bool  valid = false;
+        int   start = 0, win = 0, kl_idx = 4;
+        float hi = 0, lo = 0;
+        int   L = 8, R = 0, T = 8, PB = 0, VT = 0, VB = 0, step = 10;
+    };
+    ChartGeom      _cg;
+    lv_point_t     _cross_press{-1, -1};          // 本轮按压起点 (点击 vs 拖动判别)
+    bool           _cross_moved = false;
+    int64_t        _cross_last_draw_ms = 0;       // PRESSING 全幅重绘节流 (~16fps)
     int            _kline_win     = 0;        // K线可视窗口根数 (缩放; 0=全量)
     void*          _chart_pixels  {nullptr};  // canvas 像素堆缓冲 (chart 绘制专用)
     std::atomic<bool> _chart_ready{false}; // worker 完成 → onRunning 消费
@@ -340,6 +360,11 @@ private:
     void _closeDetail();
     void _applyCharts();   // worker 完成 → UI 线程绘制 (onRunning 检查 _chart_ready)
     void _drawChartCanvas(const ChartData& c);  // 无锁绘制 (UI 线程已持 LVGL 锁)
+    void _onChartCanvasEvent(lv_event_t* e);    // 画布触摸 → 十字线跟手/钉住/取消
+    void _chartCrossDraw(void* pix, const std::vector<KBar>& bars, int kl_idx,
+                         int start, int win, float hi, float lo,
+                         int L, int R, int T, int PB, int VT, int VB, int step);
+    void _chartCrossClear();                    // 收十字线 + 还原跑马灯/时间刻度 (不重绘)
     void _onChartTab(int view, lv_obj_t* btn);  // 8 周期切换 (缺数据懒加载)
     void _zoomKline(int delta);                 // K线可视窗口 ±根数 (缩放)
     void _chartFetchWorker(std::string ifzq_code, std::shared_ptr<bool> alive);

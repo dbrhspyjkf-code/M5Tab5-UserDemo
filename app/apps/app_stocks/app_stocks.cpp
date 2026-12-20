@@ -116,6 +116,28 @@ static std::string kdt_label(const std::string& d)
     return d;
 }
 
+// 十字线详情行用的完整日期 (oneapp crossHtml 同款): 分钟 '202612151430'→
+// '2026-12-15 14:30'; 日/周/月原样已是 '2026-12-15' / '2026-12'
+static std::string kdt_full(const std::string& d)
+{
+    if (d.size() == 12)
+        return d.substr(0, 4) + "-" + d.substr(4, 2) + "-" + d.substr(6, 2) +
+               " " + d.substr(8, 2) + ":" + d.substr(10, 2);
+    return d;
+}
+
+// 量标签 (oneapp crossVol 同款): ≥1亿 亿, ≥1万 万, 其余取整;
+// 不缀单位 —— A股手·港美股股, 各市场口径不一
+static std::string fin_vol(double v)
+{
+    if (!(v > 0)) return "--";
+    char b[32];
+    if (v >= 1e8)      snprintf(b, sizeof b, "%.2f亿", v / 1e8);
+    else if (v >= 1e4) snprintf(b, sizeof b, "%.2f万", v / 1e4);
+    else               snprintf(b, sizeof b, "%.0f", v);
+    return b;
+}
+
 // 单调毫秒时钟 (两平台通用)
 static int64_t mono_ms()
 {
@@ -1485,6 +1507,9 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
     // 页签初始选中态按它摆
     _chart_view = 5;
     _kline_win = 0;
+    _chart_cross_i = -1;
+    _chart_cross_pin = false;
+    _cg = ChartGeom{};
 
     _detail_modal = lv_obj_create(_scr);
     lv_obj_set_size(_detail_modal, SCREEN_W, SCREEN_H);
@@ -1577,6 +1602,13 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
     _chart_canvas = lv_canvas_create(_detail_modal);
     lv_canvas_set_buffer(_chart_canvas, _chart_pixels, CHART_W, CHART_H, LV_COLOR_FORMAT_ARGB8888);
     lv_obj_align(_chart_canvas, LV_ALIGN_TOP_LEFT, 0, CHART_TOP);
+    // 十字线触摸: 点按钉住/再点取消, 按住拖动跟手 (oneapp 2026-12-20 同款).
+    // 弹窗期间全局手势本就全屏蔽 (_installSwipeGesture 双轨都查 _detail_modal),
+    // 画布吃掉点击不影响上拨退出语义.
+    lv_obj_add_flag(_chart_canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(_chart_canvas, [](lv_event_t* e) {
+        static_cast<AppStocks*>(lv_event_get_user_data(e))->_onChartCanvasEvent(e);
+    }, LV_EVENT_ALL, this);
 
     _chart_status = lv_label_create(_detail_modal);
     lv_label_set_text(_chart_status, "行情加载中…");
@@ -1684,6 +1716,36 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
         }
     }
 
+    // ── 十字线覆盖层 (oneapp drawCross 同款): 右缘价格签 / 底部日期签 /
+    //    详情行 (替换指标跑马灯). 必须建在 canvas 之后: 后建者在上,
+    //    先建会被不透明画布整个盖住 (同 MA 图例坑)
+    _chart_cross_price = lv_label_create(_detail_modal);
+    lv_label_set_text(_chart_cross_price, "");
+    lv_obj_set_style_text_font(_chart_cross_price, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_pad_hor(_chart_cross_price, 10, 0);
+    lv_obj_set_style_pad_ver(_chart_cross_price, 4, 0);
+    lv_obj_set_style_radius(_chart_cross_price, 6, 0);
+    lv_obj_set_style_bg_opa(_chart_cross_price, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(_chart_cross_price, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_add_flag(_chart_cross_price, LV_OBJ_FLAG_HIDDEN);
+
+    _chart_cross_date = lv_label_create(_detail_modal);
+    lv_label_set_text(_chart_cross_date, "");
+    lv_obj_set_style_text_font(_chart_cross_date, zh_font_sm(), 0);
+    lv_obj_set_style_pad_hor(_chart_cross_date, 10, 0);
+    lv_obj_set_style_pad_ver(_chart_cross_date, 4, 0);
+    lv_obj_set_style_radius(_chart_cross_date, 6, 0);
+    lv_obj_set_style_bg_opa(_chart_cross_date, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(_chart_cross_date, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_add_flag(_chart_cross_date, LV_OBJ_FLAG_HIDDEN);
+
+    _chart_cross_info = lv_label_create(_detail_modal);
+    lv_label_set_text(_chart_cross_info, "");
+    lv_obj_set_style_text_font(_chart_cross_info, zh_font_sm(), 0);
+    lv_obj_set_style_text_color(_chart_cross_info, lv_color_hex(C_TEXT()), 0);
+    lv_obj_align(_chart_cross_info, LV_ALIGN_TOP_LEFT, 16, 64);
+    lv_obj_add_flag(_chart_cross_info, LV_OBJ_FLAG_HIDDEN);
+
     // 异步拉取分时 + 日K (worker 不碰 LVGL)
     {
         std::lock_guard<std::mutex> lk(_chart_mu);
@@ -1729,6 +1791,10 @@ void AppStocks::_closeDetail()
     }
     _chart_canvas = _chart_status = _chart_marquee = nullptr;
     _chart_hilo = _chart_lastprice = nullptr;
+    _chart_cross_price = _chart_cross_date = _chart_cross_info = nullptr;
+    _chart_cross_i = -1;
+    _chart_cross_pin = false;
+    _cg = ChartGeom{};
     for (lv_obj_t*& b : _chart_tab_btn) b = nullptr;
     for (lv_obj_t*& l : _chart_ma_leg) l = nullptr;
     for (lv_obj_t*& x : _chart_xticks) x = nullptr;
@@ -2026,6 +2092,8 @@ void AppStocks::_drawChartCanvas(const ChartData& c)
     if (!draw_min && !draw_candle) {
         px_fill(pix, W, H, COL_BG);
         hide_overlays();
+        _chartCrossClear();          // 无图可锚: 收十字线, 几何作废 (触摸不响应)
+        _cg.valid = false;
         if (_chart_status) {
             lv_label_set_text(_chart_status, c.ok ? "该周期暂无数据" : "行情获取失败");
             lv_obj_clear_flag(_chart_status, LV_OBJ_FLAG_HIDDEN);
@@ -2042,6 +2110,8 @@ void AppStocks::_drawChartCanvas(const ChartData& c)
 
     if (draw_min) {
         // ── 分时 (oneapp drawMinute 同款): 面积图 + 折线 + 昨收虚线 + 最新点 ──
+        _chartCrossClear();          // 分时无十字线 (oneapp crossMove 同限制)
+        _cg.valid = false;
         const auto& ps = c.minute_prices;
         const int n = (int)ps.size();
         const float base = c.has_prev ? c.prev_close : ps.front();
@@ -2223,9 +2293,212 @@ void AppStocks::_drawChartCanvas(const ChartData& c)
                 lv_obj_clear_flag(_chart_xticks[k], LV_OBJ_FLAG_HIDDEN);
             }
         }
+        // ── 十字线 (oneapp 2026-12-20 同款): 最后画, 轴签/时间刻度相撞让位;
+        //    几何在此落盘给触摸命中换算 (与绘制同源, 不漂移)
+        _chartCrossDraw(pix, bars, kl_idx, start, win, hi, lo,
+                        L, R, T, PB, VT, VB, step);
     }
 
     lv_obj_invalidate(_chart_canvas);
+}
+
+// ── 十字线收起: 三个签/详情行隐掉, 时间刻度与指标跑马灯还原.
+//    不重绘, 调用方自便 (oneapp crossClear 同款)
+void AppStocks::_chartCrossClear()
+{
+    _chart_cross_i = -1;
+    _chart_cross_pin = false;
+    if (_chart_cross_price) lv_obj_add_flag(_chart_cross_price, LV_OBJ_FLAG_HIDDEN);
+    if (_chart_cross_date)  lv_obj_add_flag(_chart_cross_date, LV_OBJ_FLAG_HIDDEN);
+    if (_chart_cross_info)  lv_obj_add_flag(_chart_cross_info, LV_OBJ_FLAG_HIDDEN);
+    if (_chart_marquee)     lv_obj_clear_flag(_chart_marquee, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ── 十字线绘制 (oneapp drawCross 同款, 在 K 线全部画完后调用): 竖线吸附蜡烛
+//    (贯穿价格区+成交量副图), 横线 = 选中价; 右缘价格签 / 底部日期签 /
+//    详情行替换指标跑马灯. 几何参数为本次绘制实算值, 同时落盘 _cg 给触摸
+//    命中换算 —— 绘制与命中共用一份口径, 不漂移.
+void AppStocks::_chartCrossDraw(void* pix, const std::vector<KBar>& bars, int kl_idx,
+                                int start, int win, float hi, float lo,
+                                int L, int R, int T, int PB, int VT, int VB, int step)
+{
+    _cg.valid = true;
+    _cg.start = start;  _cg.win = win;  _cg.kl_idx = kl_idx;
+    _cg.hi = hi;        _cg.lo = lo;
+    _cg.L = L; _cg.R = R; _cg.T = T; _cg.PB = PB; _cg.VT = VT; _cg.VB = VB;
+    _cg.step = step;
+
+    if (_chart_cross_i < start || _chart_cross_i >= start + win) {
+        _chartCrossClear();   // 数据刷新/缩放后选中根滚出窗口 → 收线 (免得钉着看不见的)
+        return;
+    }
+    const int   i = _chart_cross_i;
+    const KBar& b = bars[i];
+    auto x_of = [&](int k) { return L + step * (k - start) + step / 2; };
+    auto y_of = [&](float v) {
+        return (int)((float)(PB - T) * (hi - v) / (hi - lo)) + T;
+    };
+    const int x = x_of(i);
+    const int y = y_of(_chart_cross_p);
+
+    // 虚线十字 (白 65% 混底色实色, ARGB 画布无 alpha 混合): 竖线贯穿价格区+副图,
+    // 横线贯穿图区
+    {
+        const uint32_t col = lerp_color(0x0A1610, 0xFFFFFF, 0.65f);
+        for (int yy = T; yy <= VB; yy += 12) px_rect(pix, CHART_W, CHART_H, x, yy, x, yy + 6, col);
+        for (int xx = L; xx <= R; xx += 14) px_rect(pix, CHART_W, CHART_H, xx, y, xx + 7, y, col);
+    }
+
+    // 右缘价格签 (accent 底, 与最新价签同款样式): 上下相撞时最新价签让位
+    if (_chart_cross_price) {
+        int ty = y - 14;
+        if (ty < T) ty = T;
+        if (ty > PB - 34) ty = PB - 34;
+        if (_chart_lastprice &&
+            abs(ty - lv_obj_get_y(_chart_lastprice)) < 40)
+            lv_obj_add_flag(_chart_lastprice, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(_chart_cross_price, fin_fmt(_chart_cross_p).c_str());
+        lv_obj_set_style_bg_color(_chart_cross_price, lv_color_hex(theme::cur().accent), 0);
+        lv_obj_set_pos(_chart_cross_price, CHART_W - 112, CHART_TOP + ty);
+        lv_obj_clear_flag(_chart_cross_price, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // 底部日期签 (accent 底, 按文字实测宽定位): 相撞的时间刻度让位
+    if (_chart_cross_date) {
+        const std::string dl = kdt_label(b.d);
+        const int tag_w = (int)lv_txt_get_width(dl.c_str(), (uint32_t)dl.size(),
+                                                zh_font_sm(), 0) + 20;
+        lv_label_set_text(_chart_cross_date, dl.c_str());
+        lv_obj_set_width(_chart_cross_date, tag_w);
+        int tx = x - tag_w / 2;
+        if (tx < 4) tx = 4;
+        if (tx > CHART_W - tag_w - 4) tx = CHART_W - tag_w - 4;
+        lv_obj_set_style_bg_color(_chart_cross_date, lv_color_hex(theme::cur().accent), 0);
+        lv_obj_set_pos(_chart_cross_date, tx, CHART_TOP + CHART_H - 38);
+        lv_obj_clear_flag(_chart_cross_date, LV_OBJ_FLAG_HIDDEN);
+        const int tag_cx = tx + tag_w / 2;
+        for (lv_obj_t* xt : _chart_xticks) {
+            if (!xt) continue;
+            const char* t = lv_label_get_text(xt);
+            if (!t || !t[0]) continue;
+            const int tw = (int)lv_txt_get_width(t, (uint32_t)strlen(t), zh_font_sm(), 0);
+            if (abs((lv_obj_get_x(xt) + tw / 2) - tag_cx) < (tw + tag_w) / 2 + 12)
+                lv_obj_add_flag(xt, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    // 详情行替换指标跑马灯 (oneapp chart-cross ↔ chart-metrics 同位互换):
+    // 完整日期 / 开高低收 / 对前收涨跌额·幅 (首根无前收不显) / 量
+    if (_chart_cross_info) {
+        char buf[192];
+        if (i > 0) {
+            const KBar& pv = bars[i - 1];
+            const float chg = b.c - pv.c;
+            const float pct = pv.c != 0 ? chg / pv.c * 100.f : 0.f;
+            std::snprintf(buf, sizeof buf,
+                          "%s  开 %s  高 %s  低 %s  收 %s  %+.2f %+.2f%%  量 %s",
+                          kdt_full(b.d).c_str(), fin_fmt(b.o).c_str(),
+                          fin_fmt(b.h).c_str(), fin_fmt(b.l).c_str(),
+                          fin_fmt(b.c).c_str(), chg, pct, fin_vol(b.v).c_str());
+        } else {
+            std::snprintf(buf, sizeof buf,
+                          "%s  开 %s  高 %s  低 %s  收 %s  量 %s",
+                          kdt_full(b.d).c_str(), fin_fmt(b.o).c_str(),
+                          fin_fmt(b.h).c_str(), fin_fmt(b.l).c_str(),
+                          fin_fmt(b.c).c_str(), fin_vol(b.v).c_str());
+        }
+        lv_label_set_text(_chart_cross_info, buf);
+        lv_obj_set_style_text_color(_chart_cross_info,
+                                    lv_color_hex(b.c >= b.o ? C_UP() : C_DOWN()), 0);
+        lv_obj_clear_flag(_chart_cross_info, LV_OBJ_FLAG_HIDDEN);
+        if (_chart_marquee) lv_obj_add_flag(_chart_marquee, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+// ── 画布触摸 → 十字线 (oneapp 2026-12-20 手势语义): 按下即现跟手; 点按 = 钉在
+//    按下的那根 (已钉时点中同一根/竖线容差内 = 取消); 按住拖动跟手, 未钉松手
+//    即隐, 已钉拖动挪线保持钉住. 仅 K 线视图 (_cg.valid=false 忽略 = 分时/无
+//    数据). UI 线程 (LVGL 事件分发已持锁); 全幅重绘按 60ms 节流 (~16fps).
+void AppStocks::_onChartCanvasEvent(lv_event_t* e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
+        code != LV_EVENT_RELEASED)
+        return;
+    if (!_cg.valid || !_chart_pixels) return;
+    lv_indev_t* indev = lv_indev_get_act();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    if (code == LV_EVENT_PRESSED) {
+        _cross_press = p;          // 起点只在按下瞬间记一次 (翻页位移判别同款坑)
+        _cross_moved = false;
+        return;
+    }
+
+    if (code == LV_EVENT_PRESSING) {
+        if (abs(p.x - _cross_press.x) + abs(p.y - _cross_press.y) > 12)
+            _cross_moved = true;
+        // 竖线吸附蜡烛 (拖出图区钳回窗口内), 横线价跟手指 y
+        int k = (p.x - _cg.L) / _cg.step;
+        if (k < 0) k = 0;
+        if (k >= _cg.win) k = _cg.win - 1;
+        const int idx = _cg.start + k;
+        const int cy = p.y - CHART_TOP;
+        float pr = _cg.hi - (float)(cy - _cg.T) / (float)(_cg.PB - _cg.T) * (_cg.hi - _cg.lo);
+        if (pr > _cg.hi) pr = _cg.hi;
+        if (pr < _cg.lo) pr = _cg.lo;
+        const bool idx_changed = (idx != _chart_cross_i);
+        _chart_cross_i = idx;
+        _chart_cross_p = pr;
+        if (idx_changed || mono_ms() - _cross_last_draw_ms > 60) {
+            _cross_last_draw_ms = mono_ms();
+            ChartData c;
+            {
+                std::lock_guard<std::mutex> lk(_chart_mu);
+                c = _chart;
+            }
+            _drawChartCanvas(c);
+        }
+        return;
+    }
+
+    // ── RELEASED ──
+    ChartData c;
+    {
+        std::lock_guard<std::mutex> lk(_chart_mu);
+        c = _chart;
+    }
+    if (!_cross_moved) {
+        // 点击 (以按下位置为准, 抬起抖动不改选中根): 钉住 / 取消
+        const int cx = _cross_press.x, cy0 = _cross_press.y - CHART_TOP;
+        if (_chart_cross_pin) {
+            // 已钉住: 点中同一根 (蜡烛够宽=本根范围内, 太窄=竖线 ±10px) → 取消
+            const int x_line =
+                _cg.L + (_chart_cross_i - _cg.start) * _cg.step + _cg.step / 2;
+            const int tol = _cg.step >= 12 ? _cg.step / 2 : 10;
+            if (abs(cx - x_line) <= tol) {
+                _chartCrossClear();
+                _drawChartCanvas(c);
+                return;
+            }
+        }
+        int k = (cx - _cg.L) / _cg.step;
+        if (k < 0) k = 0;
+        if (k >= _cg.win) k = _cg.win - 1;
+        _chart_cross_i = _cg.start + k;
+        _chart_cross_pin = true;
+        float pr = _cg.hi - (float)(cy0 - _cg.T) / (float)(_cg.PB - _cg.T) * (_cg.hi - _cg.lo);
+        if (pr > _cg.hi) pr = _cg.hi;
+        if (pr < _cg.lo) pr = _cg.lo;
+        _chart_cross_p = pr;
+        _drawChartCanvas(c);
+    } else if (!_chart_cross_pin) {
+        // 跟手拖完松手 → 即隐 (触屏语义); 已钉的拖动保持钉住
+        _chartCrossClear();
+        _drawChartCanvas(c);
+    }
 }
 
 // K线可视窗口缩放 (UI 线程, 已持 LVGL 锁): win ∈ [40, 数据根数], 步进 40.
@@ -2269,6 +2542,8 @@ void AppStocks::_onChartTab(int view, lv_obj_t* btn)
     }
     _chart_view = view;
     _kline_win = 0;   // 切视图窗口复位全量
+    _chart_cross_i = -1;   // 十字线属旧视图, 换视图即收 (oneapp cross.v 校验同款)
+    _chart_cross_pin = false;
     for (int i = 0; i < CHART_V_N; i++)
         if (_chart_tab_btn[i]) {
             if (i == view) lv_obj_add_state(_chart_tab_btn[i], LV_STATE_CHECKED);
@@ -2291,6 +2566,8 @@ void AppStocks::_onChartTab(int view, lv_obj_t* btn)
         if (_chart_lastprice) lv_obj_add_flag(_chart_lastprice, LV_OBJ_FLAG_HIDDEN);
         for (lv_obj_t* x : _chart_xticks)
             if (x) lv_obj_add_flag(x, LV_OBJ_FLAG_HIDDEN);
+        _chartCrossClear();   // 加载期十字线覆盖层一并收掉, 几何作废
+        _cg.valid = false;
         if (_chart_status) {
             lv_label_set_text(_chart_status, "加载中…");
             lv_obj_clear_flag(_chart_status, LV_OBJ_FLAG_HIDDEN);
