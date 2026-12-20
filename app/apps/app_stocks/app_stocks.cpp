@@ -2498,6 +2498,8 @@ void AppStocks::_pinchPollTick()
         _pinch_seen       = true;
         _pinch_start_dist = _pinch_dist_ema;
         _pinch_start_win  = _cg.win;
+        mclog::tagInfo(TAG, "pinch start: dist={} start_win={}",
+                       (int)_pinch_start_dist, _pinch_start_win);
         if (_chart_cross_i >= 0) {
             _chart_cross_i   = -1;
             _chart_cross_pin = false;

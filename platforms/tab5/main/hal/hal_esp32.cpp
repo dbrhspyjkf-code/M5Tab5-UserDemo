@@ -26,15 +26,6 @@ extern "C" {
 
 extern esp_lcd_touch_handle_t _lcd_touch_handle;
 
-// ── 多点触控快照 (lvgl_read_cb 每轮读取时刷新, 供 app 层双指捏合手势用,
-//    如行情 K 线图缩放)。indev 只把点 0 交给 LVGL, 点 1 落在这里。
-//    单 16/32 位读写的撕裂消费方可容忍 (距离量级, 不致误判); 距离与两点
-//    顺序无关, GT911 点序翻转不影响捏合。extern 挂法沿 _lcd_touch_handle 先例。
-volatile int      g_touch_mt_cnt = 0;               // 当前触点数 (0..2)
-volatile uint16_t g_touch_mt_x[2] = {0, 0};         // 两点坐标 (屏幕坐标系)
-volatile uint16_t g_touch_mt_y[2] = {0, 0};
-volatile int64_t  g_touch_mt_ms  = 0;               // 最近一次有触点的读取时刻 (esp_timer ms)
-
 static const std::string _tag = "hal";
 
 static void set_local_timezone()
@@ -84,29 +75,15 @@ static void lvgl_read_cb(lv_indev_t* indev, lv_indev_data_t* data)
         return;
     }
 
-    uint16_t touch_x[2];
-    uint16_t touch_y[2];
-    uint16_t touch_strength[2];
+    uint16_t touch_x[1];
+    uint16_t touch_y[1];
+    uint16_t touch_strength[1];
     uint8_t touch_cnt = 0;
 
     esp_lcd_touch_read_data(_lcd_touch_handle);
     bool touchpad_pressed =
-        esp_lcd_touch_get_coordinates(_lcd_touch_handle, touch_x, touch_y, touch_strength, &touch_cnt, 2);
+        esp_lcd_touch_get_coordinates(_lcd_touch_handle, touch_x, touch_y, touch_strength, &touch_cnt, 1);
     // mclog::tagInfo(_tag, "touchpad pressed: {}", touchpad_pressed);
-
-    // 多点快照: 双指捏合手势数据源 (单指行为不变, LVGL 仍只见点 0)
-    if (touchpad_pressed && touch_cnt > 0) {
-        g_touch_mt_cnt = touch_cnt > 2 ? 2 : touch_cnt;
-        g_touch_mt_x[0] = touch_x[0];
-        g_touch_mt_y[0] = touch_y[0];
-        if (touch_cnt > 1) {
-            g_touch_mt_x[1] = touch_x[1];
-            g_touch_mt_y[1] = touch_y[1];
-        }
-        g_touch_mt_ms = esp_timer_get_time() / 1000;
-    } else {
-        g_touch_mt_cnt = 0;
-    }
 
     if (!touchpad_pressed) {
         data->state = LV_INDEV_STATE_REL;

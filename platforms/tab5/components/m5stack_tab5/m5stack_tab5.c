@@ -30,8 +30,19 @@
 #include "esp_lcd_touch_st7123.h"
 #include "bsp_err_check.h"
 #include "esp_codec_dev_defaults.h"
+#include "esp_timer.h"
 
 static const char* TAG = "M5STACK_TAB5";
+
+/* ── 多点触控快照 (lvgl_read_cb 每轮读取时刷新, 供 app 层双指捏合手势用,
+ *    如行情 K 线图缩放)。LVGL 仍只吃点 0, 点 1 落这里。距离与两点顺序无关,
+ *    触控 IC 上报翻转点序不影响捏合。
+ *    注意: main/hal/hal_esp32.cpp 里有一个同名 lvgl_read_cb 是死代码
+ *    (注册被注释), 改那边快照永远不会更新 (a96ac22 首版踩过)。 */
+volatile int      g_touch_mt_cnt = 0;
+volatile uint16_t g_touch_mt_x[2] = {0, 0};
+volatile uint16_t g_touch_mt_y[2] = {0, 0};
+volatile int64_t  g_touch_mt_ms  = 0;
 
 #if (BSP_CONFIG_NO_GRAPHIC_LIB == 0)
 static lv_indev_t* disp_indev = NULL;
@@ -1635,14 +1646,28 @@ static void lvgl_read_cb(lv_indev_t* indev, lv_indev_data_t* data)
         return;
     }
 
-    uint16_t touch_x[1];
-    uint16_t touch_y[1];
-    uint16_t touch_strength[1];
+    uint16_t touch_x[2];
+    uint16_t touch_y[2];
+    uint16_t touch_strength[2];
     uint8_t touch_cnt = 0;
 
     esp_lcd_touch_read_data(_lcd_touch_handle);
     bool touchpad_pressed =
-        esp_lcd_touch_get_coordinates(_lcd_touch_handle, touch_x, touch_y, touch_strength, &touch_cnt, 1);
+        esp_lcd_touch_get_coordinates(_lcd_touch_handle, touch_x, touch_y, touch_strength, &touch_cnt, 2);
+
+    /* 多点快照: 双指捏合手势数据源 (单指行为不变, LVGL 仍只见点 0) */
+    if (touchpad_pressed && touch_cnt > 0) {
+        g_touch_mt_cnt = touch_cnt > 2 ? 2 : touch_cnt;
+        g_touch_mt_x[0] = touch_x[0];
+        g_touch_mt_y[0] = touch_y[0];
+        if (touch_cnt > 1) {
+            g_touch_mt_x[1] = touch_x[1];
+            g_touch_mt_y[1] = touch_y[1];
+        }
+        g_touch_mt_ms = esp_timer_get_time() / 1000;
+    } else {
+        g_touch_mt_cnt = 0;
+    }
 
     if (!touchpad_pressed) {
         data->state = LV_INDEV_STATE_REL;

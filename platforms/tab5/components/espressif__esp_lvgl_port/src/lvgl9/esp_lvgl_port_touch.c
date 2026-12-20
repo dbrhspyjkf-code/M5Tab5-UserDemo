@@ -7,8 +7,18 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_check.h"
+#include "esp_timer.h"
 #include "esp_lcd_touch.h"
 #include "esp_lvgl_port.h"
+
+/* ── 多点触控快照 (Tab5 行情 K 线双指捏合缩放的数据源): 定义在 BSP
+ * m5stack_tab5.c。LVGL 单指行为不变仍只吃点 0, 点 1 落快照; 距离与点序
+ * 无关不怕 IC 翻序。注意: 本组件是本地补丁版 (managed component,
+ * dependencies.lock 钉死检出路径), 重取组件会丢补丁需重打。 */
+extern volatile int      g_touch_mt_cnt;
+extern volatile uint16_t g_touch_mt_x[2];
+extern volatile uint16_t g_touch_mt_y[2];
+extern volatile int64_t  g_touch_mt_ms;
 
 static const char *TAG = "LVGL";
 
@@ -112,16 +122,30 @@ static void lvgl_port_touchpad_read(lv_indev_t *indev_drv, lv_indev_data_t *data
     assert(touch_ctx);
     assert(touch_ctx->handle);
 
-    uint16_t touchpad_x[1] = {0};
-    uint16_t touchpad_y[1] = {0};
+    uint16_t touchpad_x[2] = {0};
+    uint16_t touchpad_y[2] = {0};
     uint8_t touchpad_cnt   = 0;
 
     /* Read data from touch controller into memory */
     esp_lcd_touch_read_data(touch_ctx->handle);
 
-    /* Read data from touch controller */
+    /* Read data from touch controller (2 点: 点 0 给 LVGL, 点 1 落捏合快照) */
     bool touchpad_pressed =
-        esp_lcd_touch_get_coordinates(touch_ctx->handle, touchpad_x, touchpad_y, NULL, &touchpad_cnt, 1);
+        esp_lcd_touch_get_coordinates(touch_ctx->handle, touchpad_x, touchpad_y, NULL, &touchpad_cnt, 2);
+
+    /* 多点快照刷新 (双指捏合手势数据源) */
+    if (touchpad_pressed && touchpad_cnt > 0) {
+        g_touch_mt_cnt = touchpad_cnt > 2 ? 2 : touchpad_cnt;
+        g_touch_mt_x[0] = touchpad_x[0];
+        g_touch_mt_y[0] = touchpad_y[0];
+        if (touchpad_cnt > 1) {
+            g_touch_mt_x[1] = touchpad_x[1];
+            g_touch_mt_y[1] = touchpad_y[1];
+        }
+        g_touch_mt_ms = esp_timer_get_time() / 1000;
+    } else {
+        g_touch_mt_cnt = 0;
+    }
 
     if (touchpad_pressed && touchpad_cnt > 0) {
         data->point.x = touchpad_x[0];
