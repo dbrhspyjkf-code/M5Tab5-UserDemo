@@ -326,6 +326,16 @@ private:
     lv_point_t     _cross_press{-1, -1};          // 本轮按压起点 (点击 vs 拖动判别)
     bool           _cross_moved = false;
     int64_t        _cross_last_draw_ms = 0;       // PRESSING 全幅重绘节流 (~16fps)
+    // ── 双指捏合缩放 (2026-12-20 用户指定, 撤实体 +/− 按钮): HAL lvgl_read_cb
+    //    每轮刷多点快照 g_touch_mt_*, 弹窗期间 30ms 定时器轮询, 两指距离比 →
+    //    可视窗口根数 (张开=放大根少, 合拢=缩小根多, oneapp kz 同语义)
+    bool           _pinch_active = false;         // 两指在屏中
+    bool           _pinch_seen   = false;         // 本轮按压期间发生过捏合 (压十字线 RELEASED 误钉)
+    float          _pinch_start_dist = 0;         // 捏合起始两指距离
+    int            _pinch_start_win  = 0;         // 起始窗口根数
+    float          _pinch_dist_ema   = 0;         // 距离 EMA 平滑 (GT911 抖动)
+    int64_t        _pinch_last_draw_ms = 0;       // 全幅重绘节流
+    lv_timer_t*    _pinch_timer{nullptr};
     int            _kline_win     = 0;        // K线可视窗口根数 (缩放; 0=全量)
     void*          _chart_pixels  {nullptr};  // canvas 像素堆缓冲 (chart 绘制专用)
     std::atomic<bool> _chart_ready{false}; // worker 完成 → onRunning 消费
@@ -364,8 +374,8 @@ private:
                          int start, int win, float hi, float lo,
                          int L, int R, int T, int PB, int VT, int VB, int step);
     void _chartCrossClear();                    // 收十字线 + 还原跑马灯/时间刻度 (不重绘)
+    void _pinchPollTick();                      // 双指捏合 → K线窗口根数 (lv_timer 30ms)
     void _onChartTab(int view, lv_obj_t* btn);  // 8 周期切换 (缺数据懒加载)
-    void _zoomKline(int delta);                 // K线可视窗口 ±根数 (缩放)
     void _chartFetchWorker(std::string ifzq_code, std::shared_ptr<bool> alive);
     void _chartViewWorker(int view, std::string ifzq_code, std::shared_ptr<bool> alive);
     void _trySpawnChartWorker(const std::string& ifzq_code);  // 已在飞则跳过; 派生失败还旗标

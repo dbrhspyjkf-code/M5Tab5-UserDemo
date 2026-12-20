@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cctype>
+#include <cmath>
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -1606,31 +1607,8 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
     lv_obj_set_style_text_color(_chart_status, lv_color_hex(C_DIM()), 0);
     lv_obj_align(_chart_status, LV_ALIGN_TOP_MID, 0, CHART_TOP + CHART_H / 2 - 10);
 
-    // K线缩放: ＋/－ 调整可视窗口根数 (放大=窗口小看细节, y 轴随窗口
-    // 自适应; 缩小=窗口大看全貌). 位置在图表区域左下角 (用户指定),
-    // 大按钮+间距防误触. 分时视图下点都自动切到日K.
-    {
-        auto mk_zoom = [&](const char* txt, int x, int delta) {
-            lv_obj_t* b = lv_button_create(_detail_modal);
-            lv_obj_set_size(b, 88, 64);
-            lv_obj_set_pos(b, x, 720 - 64 - 24);   // 图表左下角, 距底 24px
-            lv_obj_set_style_bg_color(b, lv_color_hex(0x33363A), 0);
-            lv_obj_set_style_radius(b, 14, 0);
-            lv_obj_add_event_cb(b, [](lv_event_t* e) {
-                auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
-                self->_zoomKline((int)(intptr_t)lv_obj_get_user_data(
-                    lv_event_get_current_target_obj(e)));
-            }, LV_EVENT_CLICKED, this);
-            lv_obj_set_user_data(b, (void*)(intptr_t)delta);
-            lv_obj_t* l = lv_label_create(b);
-            lv_label_set_text(l, txt);
-            lv_obj_set_style_text_font(l, &lv_font_montserrat_36, 0);
-            lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
-            lv_obj_center(l);
-        };
-        mk_zoom("-", 28, -40);      // 缩小窗口 = 放大细节
-        mk_zoom("+", 28 + 88 + 44, +40);   // 扩大窗口 = 缩小看全貌 (隔 44px)
-    }
+    // K线缩放: 实体 +/− 按钮已撤 (2026-12-20 用户指定) → 双指捏合
+    // (_pinchPollTick, 30ms lv_timer 轮询 HAL 多点快照)。
 
     // 从自选股打开 → 左下角「删除自选」(oneapp d 键; 卡片长按也能删).
     // 删除走 lv_async_call: 回调里直接删弹窗祖先会被 LVGL 事件分发踩到
@@ -1639,7 +1617,7 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
         _chart_watch_code = watch_code;
         lv_obj_t* del_btn = lv_button_create(_detail_modal);
         lv_obj_set_size(del_btn, 170, 64);
-        lv_obj_set_pos(del_btn, 28 + 88 + 44 + 88 + 44, 720 - 64 - 24);
+        lv_obj_set_pos(del_btn, 28, 720 - 64 - 24);
         lv_obj_set_style_bg_color(del_btn, lv_color_hex(C_UP()), 0);
         lv_obj_set_style_radius(del_btn, 14, 0);
         lv_obj_add_event_cb(del_btn, [](lv_event_t* e) {
@@ -1738,6 +1716,13 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
         lv_obj_add_flag(_chart_cross_info, LV_OBJ_FLAG_HIDDEN);
     }
 
+    // 双指捏合缩放轮询 (设备端; 桌面模拟器无多点触摸不建)
+#ifndef PLATFORM_BUILD_DESKTOP
+    _pinch_timer = lv_timer_create([](lv_timer_t* t) {
+        static_cast<AppStocks*>(lv_timer_get_user_data(t))->_pinchPollTick();
+    }, 30, this);
+#endif
+
     // 异步拉取分时 + 日K (worker 不碰 LVGL)
     {
         std::lock_guard<std::mutex> lk(_chart_mu);
@@ -1787,6 +1772,13 @@ void AppStocks::_closeDetail()
     _chart_cross_i = -1;
     _chart_cross_pin = false;
     _cg = ChartGeom{};
+    if (_pinch_timer) {
+        lv_timer_delete(_pinch_timer);
+        _pinch_timer = nullptr;
+    }
+    _pinch_active = false;
+    _pinch_seen = false;
+    _pinch_dist_ema = 0;
     for (lv_obj_t*& b : _chart_tab_btn) b = nullptr;
     for (lv_obj_t*& l : _chart_ma_leg) l = nullptr;
     for (lv_obj_t*& x : _chart_xticks) x = nullptr;
@@ -2400,10 +2392,12 @@ void AppStocks::_onChartCanvasEvent(lv_event_t* e)
     lv_indev_get_point(indev, &p);
 
     if (code == LV_EVENT_PRESSED) {
+        _pinch_seen = false;       // 新按压开始, 捏合压制作废
         _cross_press = p;          // 起点只在按下瞬间记一次 (翻页位移判别同款坑)
         _cross_moved = false;
         return;
     }
+    if (_pinch_seen) return;   // 捏合期间及其后的本轮按压: 十字线不跟手/不钉
 
     if (code == LV_EVENT_PRESSING) {
         if (abs(p.x - _cross_press.x) + abs(p.y - _cross_press.y) > 12)
@@ -2469,34 +2463,71 @@ void AppStocks::_onChartCanvasEvent(lv_event_t* e)
     }
 }
 
-// K线可视窗口缩放 (UI 线程, 已持 LVGL 锁): win ∈ [40, 数据根数], 步进 40.
-// 分时视图下点击自动切到日K (页签选中态同步).
-void AppStocks::_zoomKline(int delta)
+// ── 双指捏合 → K线窗口缩放 (2026-12-20 用户指定, 替代撤掉的 +/− 按钮)。
+//    数据源 = HAL lvgl_read_cb 每轮刷的多点快照 g_touch_mt_* (LVGL 只见点 0,
+//    点 1 落快照); 张开 dist↑ → win 变小 = 放大看细节, 合拢 = 缩小看全貌。
+//    UI 线程 (lv_timer 30ms, 已持 LVGL 锁, 不得再取 LvglLockGuard — 非递归
+//    锁重入死锁); 仅 K 线视图 (_cg.valid=false 即分时/无数据时不动)。
+#ifndef PLATFORM_BUILD_DESKTOP
+void AppStocks::_pinchPollTick()
 {
+    if (!_detail_modal || !_cg.valid) {
+        _pinch_active = false;
+        return;
+    }
+    extern volatile int      g_touch_mt_cnt;
+    extern volatile uint16_t g_touch_mt_x[2];
+    extern volatile uint16_t g_touch_mt_y[2];
+    extern volatile int64_t  g_touch_mt_ms;
+    if (g_touch_mt_cnt < 2) {
+        _pinch_active = false;
+        _pinch_dist_ema = 0;   // 抬指收轮, 下一轮捏合从零起算
+        return;
+    }
+    if (mono_ms() - g_touch_mt_ms > 150) return;   // 快照陈旧 (读取停摆) 不动
+
+    const float dx   = (float)g_touch_mt_x[0] - (float)g_touch_mt_x[1];
+    const float dy   = (float)g_touch_mt_y[0] - (float)g_touch_mt_y[1];
+    const float dist = sqrtf(dx * dx + dy * dy);
+    if (dist < 40) return;   // 两指几乎重合 (落指瞬间/误触) 不判捏合
+    _pinch_dist_ema = _pinch_dist_ema > 0 ? _pinch_dist_ema * 0.6f + dist * 0.4f : dist;
+
+    if (!_pinch_active) {
+        // 捏合起始: 记基准距离/基准窗口; 捏合期间十字线让位 (双指下单指命中无意义)
+        _pinch_active     = true;
+        _pinch_seen       = true;
+        _pinch_start_dist = _pinch_dist_ema;
+        _pinch_start_win  = _cg.win;
+        if (_chart_cross_i >= 0) {
+            _chart_cross_i   = -1;
+            _chart_cross_pin = false;
+            ChartData c;
+            {
+                std::lock_guard<std::mutex> lk(_chart_mu);
+                c = _chart;
+            }
+            _drawChartCanvas(c);
+        }
+        return;
+    }
+
+    // 距离比 → 窗口根数 (整数化后仅在变化时重绘 = 天然节流, 另加 50ms 下限)
+    const float ratio = _pinch_start_dist / _pinch_dist_ema;
+    const int   n     = _cg.start + _cg.win;
+    int         win   = (int)(_pinch_start_win * ratio + 0.5f);
+    if (win < 40) win = 40;
+    if (win > n) win = n;
+    if (win == _kline_win || mono_ms() - _pinch_last_draw_ms < 50) return;
+    _pinch_last_draw_ms = mono_ms();
+    _kline_win = win;
     ChartData c;
     {
         std::lock_guard<std::mutex> lk(_chart_mu);
         c = _chart;
     }
-    const int kl_idx = (_chart_view == 0) ? 4 : _chart_view - 1;
-    if (kl_idx < 0 || kl_idx >= CHART_KL_N || c.kl[kl_idx].empty()) return;
-    const int n = (int)c.kl[kl_idx].size();
-    int win = (_kline_win > 0 ? _kline_win : n) + delta;
-    if (win < 40) win = 40;
-    if (win > n) win = n;
-    const bool mode_changed = (_chart_view == 0);   // 分时视图点缩放 → 切日K
-    if (win == _kline_win && !mode_changed) return;
-    _kline_win = win;
-    if (mode_changed) {
-        _chart_view = 5;   // 日K
-        for (int i = 0; i < CHART_V_N; i++)
-            if (_chart_tab_btn[i]) {
-                if (i == 5) lv_obj_add_state(_chart_tab_btn[i], LV_STATE_CHECKED);
-                else        lv_obj_clear_state(_chart_tab_btn[i], LV_STATE_CHECKED);
-            }
-    }
     _drawChartCanvas(c);
 }
+#endif
 
 // 8 周期页签点击 (UI 线程, 已持 LVGL 锁): 换视图 + 同步选中态 + 重绘.
 // 该周期还没拉过数据 → 懒加载 (oneapp ensureKline 同款); CHECKABLE 会把
