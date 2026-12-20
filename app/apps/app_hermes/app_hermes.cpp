@@ -2775,7 +2775,9 @@ void AppHermes::_addBubble(int role, const std::string& text, bool is_stream)
     if (role == 2) {
         lv_obj_t* l = lv_label_create(row);
         lv_label_set_text(l, text.c_str());
-        lv_obj_set_style_text_font(l, zh_font_sm(), 0);
+        // 提示气泡 20→24px (2026-12-20 用户: 显示内容字体调大; 三档同出
+        // puhui_common 字符集家族, 升档不丢字)
+        lv_obj_set_style_text_font(l, zh_font_md(), 0);
         lv_obj_set_style_text_color(l, lv_color_hex(C_DIM), 0);
         lv_obj_set_width(l, RIGHT_W - 80);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
@@ -2804,7 +2806,7 @@ void AppHermes::_addBubble(int role, const std::string& text, bool is_stream)
 
         lv_obj_t* l = lv_label_create(bub);
         lv_label_set_text(l, text.c_str());
-        lv_obj_set_style_text_font(l, zh_font_md(), 0);
+        lv_obj_set_style_text_font(l, zh_font_lg(), 0);   // 消息气泡 24→30px
         lv_obj_set_style_text_color(l, lv_color_hex(C_TEXT), 0);
         lv_obj_set_style_max_width(l, 700, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
