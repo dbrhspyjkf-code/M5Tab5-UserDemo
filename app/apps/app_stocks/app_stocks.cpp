@@ -1794,10 +1794,12 @@ void AppStocks::_chartFetchWorker(std::string code, std::shared_ptr<bool> alive)
 
     ChartData local;
 
-    // ── 分时: web.ifzq.gtimg.cn/appstock/app/minute/query ──
+    // ── 分时: ifzq.gtimg.cn/appstock/app/minute/query ──
+    //    (2026-12-20 web. 前缀整域被腾讯 WAF 拦 501, 全部改走裸域;
+    //     裸域三接口 minute/fqkline/mkline 均活, JSON 结构一致)
     {
         auto resp = GetHAL()->httpGet(
-            "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + prefixed);
+            "https://ifzq.gtimg.cn/appstock/app/minute/query?code=" + prefixed);
         if (resp.ok) {
             try {
                 auto j = PsramJson::parse(resp.body, nullptr, false);
@@ -1858,7 +1860,7 @@ void AppStocks::_chartFetchWorker(std::string code, std::shared_ptr<bool> alive)
     //    视图就是日K, 必须首屏就绪) ──
     {
         auto resp = GetHAL()->httpGet(
-            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=" +
+            "https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=" +
             prefixed + ",day,,,250,qfq");
         if (resp.ok) {
             const char* keys[] = {"qfqday", "day"};   // 有 qfqday 用 qfqday, 否则 day
@@ -1889,9 +1891,9 @@ void AppStocks::_chartFetchWorker(std::string code, std::shared_ptr<bool> alive)
 }
 
 // ── 单周期懒加载 (oneapp ensureKline 同款: 该周期页签首次点按才拉)。
-//    分钟K 走裸域 ifzq.gtimg.cn mkline 320 根 —— web. 前缀会 301→空响应
-//    (oneapp /gw/ext/mk 同坑); 日/周/月走 web.ifzq.gtimg.cn fqkline qfq
-//    (根数对齐 oneapp FIN_FQ: 250/80/60)。
+//    全部走裸域 ifzq.gtimg.cn —— web. 前缀 2026-12-20 起被腾讯 WAF 拦 501
+//    (此前 mkline 就因 web. 301→空响应走裸域, 现整域统一); 根数对齐
+//    oneapp FIN_FQ: 分钟K 320, 日/周/月 250/80/60, qfq 前复权。
 void AppStocks::_chartViewWorker(int view, std::string code, std::shared_ptr<bool> alive)
 {
     static const char* MKEY[4] = {"m5", "m15", "m30", "m60"};
@@ -1913,7 +1915,7 @@ void AppStocks::_chartViewWorker(int view, std::string code, std::shared_ptr<boo
         keys[0] = k0.c_str();
         keys[1] = k1.c_str();
         n_keys = 2;
-        url = std::string("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=") +
+        url = std::string("https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=") +
               code + "," + fq + ",,," + std::to_string(n) + ",qfq";
     }
 
@@ -2608,7 +2610,7 @@ void AppStocks::_fetchWatchNameAsync(const std::string& code)
     if (code.empty()) return;
     if (!GetHAL()->tryRunDetached([this, code]() {
             auto resp = GetHAL()->httpGet(
-                "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=" + code);
+                "https://ifzq.gtimg.cn/appstock/app/minute/query?code=" + code);
             if (!resp.ok) return;
             std::string name;
             try {
