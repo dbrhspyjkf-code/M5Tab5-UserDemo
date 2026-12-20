@@ -116,16 +116,6 @@ static std::string kdt_label(const std::string& d)
     return d;
 }
 
-// 十字线详情行用的完整日期 (oneapp crossHtml 同款): 分钟 '202612151430'→
-// '2026-12-15 14:30'; 日/周/月原样已是 '2026-12-15' / '2026-12'
-static std::string kdt_full(const std::string& d)
-{
-    if (d.size() == 12)
-        return d.substr(0, 4) + "-" + d.substr(4, 2) + "-" + d.substr(6, 2) +
-               " " + d.substr(8, 2) + ":" + d.substr(10, 2);
-    return d;
-}
-
 // 量标签 (oneapp crossVol 同款): ≥1亿 亿, ≥1万 万, 其余取整;
 // 不缀单位 —— A股手·港美股股, 各市场口径不一
 static std::string fin_vol(double v)
@@ -1729,22 +1719,24 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
     lv_obj_set_style_text_color(_chart_cross_price, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_flag(_chart_cross_price, LV_OBJ_FLAG_HIDDEN);
 
-    _chart_cross_date = lv_label_create(_detail_modal);
-    lv_label_set_text(_chart_cross_date, "");
-    lv_obj_set_style_text_font(_chart_cross_date, zh_font_sm(), 0);
-    lv_obj_set_style_pad_hor(_chart_cross_date, 10, 0);
-    lv_obj_set_style_pad_ver(_chart_cross_date, 4, 0);
-    lv_obj_set_style_radius(_chart_cross_date, 6, 0);
-    lv_obj_set_style_bg_opa(_chart_cross_date, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(_chart_cross_date, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_add_flag(_chart_cross_date, LV_OBJ_FLAG_HIDDEN);
-
-    _chart_cross_info = lv_label_create(_detail_modal);
-    lv_label_set_text(_chart_cross_info, "");
-    lv_obj_set_style_text_font(_chart_cross_info, zh_font_sm(), 0);
-    lv_obj_set_style_text_color(_chart_cross_info, lv_color_hex(C_TEXT()), 0);
-    lv_obj_align(_chart_cross_info, LV_ALIGN_TOP_LEFT, 16, 64);
-    lv_obj_add_flag(_chart_cross_info, LV_OBJ_FLAG_HIDDEN);
+    // 详情行借用指标跑马灯的槽位 (标题右侧, 跑马灯在十字线激活时隐藏) ——
+    // 首版放标题行最左 (16,64) 会跟股票名/代码重叠 (2026-12-20 用户实测);
+    // 宽度钳到跑马灯位, 超长尾部点点点, 保证永不压标题.
+    {
+        const int title_w2 = (int)lv_txt_get_width(title.c_str(),
+                                                   (uint32_t)title.size(),
+                                                   zh_font_lg(), 0);
+        const int info_x = 16 + title_w2 + 24;
+        const int info_w = 1280 - 24 - info_x;
+        _chart_cross_info = lv_label_create(_detail_modal);
+        lv_label_set_text(_chart_cross_info, "");
+        lv_obj_set_style_text_font(_chart_cross_info, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(_chart_cross_info, lv_color_hex(C_TEXT()), 0);
+        lv_obj_set_pos(_chart_cross_info, info_x > 40 ? info_x : 40, 66);
+        lv_obj_set_width(_chart_cross_info, info_w > 60 ? info_w : 60);
+        lv_label_set_long_mode(_chart_cross_info, LV_LABEL_LONG_DOT);
+        lv_obj_add_flag(_chart_cross_info, LV_OBJ_FLAG_HIDDEN);
+    }
 
     // 异步拉取分时 + 日K (worker 不碰 LVGL)
     {
@@ -1791,7 +1783,7 @@ void AppStocks::_closeDetail()
     }
     _chart_canvas = _chart_status = _chart_marquee = nullptr;
     _chart_hilo = _chart_lastprice = nullptr;
-    _chart_cross_price = _chart_cross_date = _chart_cross_info = nullptr;
+    _chart_cross_price = _chart_cross_info = nullptr;
     _chart_cross_i = -1;
     _chart_cross_pin = false;
     _cg = ChartGeom{};
@@ -2309,14 +2301,13 @@ void AppStocks::_chartCrossClear()
     _chart_cross_i = -1;
     _chart_cross_pin = false;
     if (_chart_cross_price) lv_obj_add_flag(_chart_cross_price, LV_OBJ_FLAG_HIDDEN);
-    if (_chart_cross_date)  lv_obj_add_flag(_chart_cross_date, LV_OBJ_FLAG_HIDDEN);
     if (_chart_cross_info)  lv_obj_add_flag(_chart_cross_info, LV_OBJ_FLAG_HIDDEN);
     if (_chart_marquee)     lv_obj_clear_flag(_chart_marquee, LV_OBJ_FLAG_HIDDEN);
 }
 
 // ── 十字线绘制 (oneapp drawCross 同款, 在 K 线全部画完后调用): 竖线吸附蜡烛
-//    (贯穿价格区+成交量副图), 横线 = 选中价; 右缘价格签 / 底部日期签 /
-//    详情行替换指标跑马灯. 几何参数为本次绘制实算值, 同时落盘 _cg 给触摸
+//    (贯穿价格区+成交量副图), 横线 = 选中价; 右缘价格签 (撞最新价签让位) +
+//    详情行借指标跑马灯槽位. 几何参数为本次绘制实算值, 同时落盘 _cg 给触摸
 //    命中换算 —— 绘制与命中共用一份口径, 不漂移.
 void AppStocks::_chartCrossDraw(void* pix, const std::vector<KBar>& bars, int kl_idx,
                                 int start, int win, float hi, float lo,
@@ -2363,47 +2354,24 @@ void AppStocks::_chartCrossDraw(void* pix, const std::vector<KBar>& bars, int kl
         lv_obj_clear_flag(_chart_cross_price, LV_OBJ_FLAG_HIDDEN);
     }
 
-    // 底部日期签 (accent 底, 按文字实测宽定位): 相撞的时间刻度让位
-    if (_chart_cross_date) {
-        const std::string dl = kdt_label(b.d);
-        const int tag_w = (int)lv_txt_get_width(dl.c_str(), (uint32_t)dl.size(),
-                                                zh_font_sm(), 0) + 20;
-        lv_label_set_text(_chart_cross_date, dl.c_str());
-        lv_obj_set_width(_chart_cross_date, tag_w);
-        int tx = x - tag_w / 2;
-        if (tx < 4) tx = 4;
-        if (tx > CHART_W - tag_w - 4) tx = CHART_W - tag_w - 4;
-        lv_obj_set_style_bg_color(_chart_cross_date, lv_color_hex(theme::cur().accent), 0);
-        lv_obj_set_pos(_chart_cross_date, tx, CHART_TOP + CHART_H - 38);
-        lv_obj_clear_flag(_chart_cross_date, LV_OBJ_FLAG_HIDDEN);
-        const int tag_cx = tx + tag_w / 2;
-        for (lv_obj_t* xt : _chart_xticks) {
-            if (!xt) continue;
-            const char* t = lv_label_get_text(xt);
-            if (!t || !t[0]) continue;
-            const int tw = (int)lv_txt_get_width(t, (uint32_t)strlen(t), zh_font_sm(), 0);
-            if (abs((lv_obj_get_x(xt) + tw / 2) - tag_cx) < (tw + tag_w) / 2 + 12)
-                lv_obj_add_flag(xt, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-
-    // 详情行替换指标跑马灯 (oneapp chart-cross ↔ chart-metrics 同位互换):
-    // 完整日期 / 开高低收 / 对前收涨跌额·幅 (首根无前收不显) / 量
+    // 详情行替换指标跑马灯 (同一槽位, oneapp chart-cross ↔ chart-metrics 同款
+    // 互换; 借跑马灯位故永不压股票名/代码): 短日期 / 开高低收 / 对前收涨跌
+    // 额·幅 (首根无前收不显) / 量, 单空格紧凑排版防超宽
     if (_chart_cross_info) {
-        char buf[192];
+        char buf[160];
         if (i > 0) {
             const KBar& pv = bars[i - 1];
             const float chg = b.c - pv.c;
             const float pct = pv.c != 0 ? chg / pv.c * 100.f : 0.f;
             std::snprintf(buf, sizeof buf,
-                          "%s  开 %s  高 %s  低 %s  收 %s  %+.2f %+.2f%%  量 %s",
-                          kdt_full(b.d).c_str(), fin_fmt(b.o).c_str(),
+                          "%s 开 %s 高 %s 低 %s 收 %s %+.2f %+.2f%% 量 %s",
+                          kdt_label(b.d).c_str(), fin_fmt(b.o).c_str(),
                           fin_fmt(b.h).c_str(), fin_fmt(b.l).c_str(),
                           fin_fmt(b.c).c_str(), chg, pct, fin_vol(b.v).c_str());
         } else {
             std::snprintf(buf, sizeof buf,
-                          "%s  开 %s  高 %s  低 %s  收 %s  量 %s",
-                          kdt_full(b.d).c_str(), fin_fmt(b.o).c_str(),
+                          "%s 开 %s 高 %s 低 %s 收 %s 量 %s",
+                          kdt_label(b.d).c_str(), fin_fmt(b.o).c_str(),
                           fin_fmt(b.h).c_str(), fin_fmt(b.l).c_str(),
                           fin_fmt(b.c).c_str(), fin_vol(b.v).c_str());
         }

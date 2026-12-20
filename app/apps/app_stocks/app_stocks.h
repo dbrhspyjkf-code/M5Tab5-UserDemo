@@ -310,8 +310,7 @@ private:
     // ── 十字线 (oneapp 2026-12-20 同款): 点按钉住/再点取消, 按住拖动跟手,
     //    未钉松手即隐; 仅 K 线视图 (分时无, oneapp crossMove 同限制)
     lv_obj_t*      _chart_cross_price {nullptr};  // 右缘价格色块签 (撞最新价签时最新价让位)
-    lv_obj_t*      _chart_cross_date  {nullptr};  // 底部日期色块签 (相撞时间刻度让位)
-    lv_obj_t*      _chart_cross_info  {nullptr};  // 选中蜡烛详情行 (与指标跑马灯互换, oneapp 同)
+    lv_obj_t*      _chart_cross_info  {nullptr};  // 选中蜡烛详情行 (借用指标跑马灯槽位, 超长点点点)
     int            _chart_cross_i   = -1;         // 选中根 (全量序); -1 = 无
     bool           _chart_cross_pin = false;      // true=已钉住 (点按), false=跟手中
     float          _chart_cross_p   = 0;          // 横线所在价
