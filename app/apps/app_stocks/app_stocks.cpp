@@ -2108,8 +2108,13 @@ void AppStocks::_drawChartCanvas(const ChartData& c)
         auto y_of = [&](float v) {
             return (int)((float)(B - T) * (hi - v) / (hi - lo)) + T;
         };
+        // x 映射按 A 股标准时刻表: 全天 241 槽 (0930-1130 121 + 午后 120),
+        // 下标 i → i/240 宽度位置 (oneapp drawMinute 同款) — 盘中数据只占
+        // 已过时段, 右侧留空等收盘填满; 原按 n-1 均匀铺满全宽 = 早盘/盘中
+        // 画成整天, 14:49 也顶到 15:00 (2026-12-21 用户报)
         auto x_of = [&](int i) {
-            return L + (int)((float)(R - L) * i / (n - 1 > 0 ? n - 1 : 1));
+            const float t = (float)i / 240.f;
+            return L + (int)((float)(R - L) * (t > 1.f ? 1.f : t));
         };
         // 网格: 仅中轴 (2026-10-27 用户定稿)
         px_rect(pix, W, H, L, (T + B) / 2, R, (T + B) / 2, COL_GRID);
