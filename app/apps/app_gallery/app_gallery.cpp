@@ -63,15 +63,14 @@ static constexpr int EDGE_TAP = 200;   // 全屏页左右边缘点按翻页区�
 // 卡 i 的序号差 d = wrap(i - pos) ∈ [-n/2, n/2):
 //   x = CX + sin(d·ANG)·R      (等弧长间距的弧形映射, 正面附近间距大)
 //   整体缩放 sy = 0.78^a, 水平额外压窄 sx = 0.60^a (伪透视: 侧面卡"侧过身")
-//   微倾 rot = -5.5°·d, 渐隐 opa = 256 - 80a, |d| > VIS 隐藏
+// 2026-12-25 真机卡顿二连修: ①删闲置自动旋转 (用户: 没操作也在动); ②渲染减负
+// 可见 ±1.7、正面卡 1.0x 不放大、去 Z 微倾与透明渐隐 (旋转/blend 是软渲染大头)。
 static constexpr float RING_R = 760.f;      // 弧半径 (px)
 static constexpr float RING_ANG = 0.42f;    // 相邻卡弧角 (rad)
-static constexpr float RING_VIS = 2.6f;     // 可见窗口 (±张)
-static constexpr float RING_FRONT = 320.f;  // 正面卡基础缩放 (256=1x → 400×225)
+static constexpr float RING_VIS = 1.7f;     // 可见窗口 (±张)
+static constexpr float RING_FRONT = 256.f;  // 正面卡缩放 (256=1x, 320×180 原尺寸)
 static constexpr int   RING_CX = 640, RING_CY = 372;   // 环中心 (内容区垂直居中)
 static constexpr float DRAG_SENS = 0.0024f; // 拖拽灵敏度 (张/px)
-static constexpr float AUTO_SPEED = 0.42f;  // 自动旋转速度 (张/s)
-static constexpr uint32_t IDLE_AUTO_MS = 6000;   // 闲置多久起自动旋转
 
 // 全屏页占位: 1×1 黑像素。无缓存时换上它, 保证 lv_image 从不引用将被淘汰释放的缓冲。
 static const lv_image_dsc_t* empty_dsc()
@@ -136,7 +135,6 @@ void AppGallery::onOpen()
     mclog::tagInfo(TAG, "on open");
     if (_scr) _teardown();                   // 残留屏 (失焦收尾未及执行) 先拆, 幂等重建
     _alive = std::make_shared<bool>(true);   // 成对铁律: 拆屏置 false 后此处必须重建
-    _last_input_ms = GetHAL()->millis();     // 打开即视为输入: 闲置 6s 后才自动转
     _buildUi();
     lv_screen_load(_scr);                    // 必须: 不 load 则 onRunning 误判失焦
     _installSwipeGesture();
@@ -561,7 +559,6 @@ void AppGallery::_setMode(bool ring)
         lv_label_set_text(lv_obj_get_child(_mode_btn, 0), ring ? "网格" : "环形");
     if (ring) {
         _rstate = RingState::Idle;
-        _last_input_ms = GetHAL()->millis();
         _applyTransforms();
     }
 }
@@ -586,8 +583,6 @@ void AppGallery::_applyTransforms()
         lv_obj_set_y(c, (int)(RING_CY - TOP_H + a * a * 6.0f) - THUMB_H / 2);
         lv_obj_set_style_transform_scale_x(c, (int32_t)sx, 0);
         lv_obj_set_style_transform_scale_y(c, (int32_t)sy, 0);
-        lv_obj_set_style_transform_rotation(c, (int32_t)(-d * 55.0f), 0);   // 0.1° 单位
-        lv_obj_set_style_opa(c, (lv_opa_t)std::max(70, 256 - (int)(a * 80)), 0);
     }
     // z 序: 越靠中心越在上 (跨卡时才重排一次)
     int center = -1;
@@ -652,7 +647,6 @@ void AppGallery::_stageInput(lv_event_code_t code, lv_indev_t* indev)
     lv_point_t p;
     lv_indev_get_point(indev, &p);
     const uint32_t now = GetHAL()->millis();
-    _last_input_ms = now;
     if (code == LV_EVENT_PRESSED) {
         _rstate = RingState::Drag;
         _drag_vel = 0;
@@ -704,35 +698,16 @@ void AppGallery::_ringTimerCb(lv_timer_t* t)
     auto* self = static_cast<AppGallery*>(lv_timer_get_user_data(t));
     if (!self->_scr || lv_screen_active() != self->_scr) return;
     if (!self->_mode_ring || self->_items.empty()) return;
-    const uint32_t now = GetHAL()->millis();
-    switch (self->_rstate) {
-        case RingState::Snap: {
-            const float diff = self->_snap_target - self->_pos;
-            if (fabsf(diff) < 0.004f) {
-                self->_pos = fmodf(self->_snap_target + (float)self->_items.size(),
-                                   (float)self->_items.size());
-                self->_rstate = RingState::Idle;
-            } else {
-                self->_pos += diff * 0.20f;
-            }
-            self->_applyTransforms();
-            break;
-        }
-        case RingState::Idle: {
-            // 闲置起自动旋转 (全屏大图开着视为占用, 不转)
-            if (!self->_viewer && now - self->_last_input_ms > IDLE_AUTO_MS)
-                self->_rstate = RingState::Auto;
-            break;
-        }
-        case RingState::Auto: {
-            if (self->_viewer) { self->_rstate = RingState::Idle; break; }
-            self->_pos = fmodf(self->_pos + AUTO_SPEED * 0.033f + (float)self->_items.size(),
-                               (float)self->_items.size());
-            self->_applyTransforms();
-            break;
-        }
-        default: break;   // Drag: PRESSING 驱动
+    if (self->_rstate != RingState::Snap) return;   // Idle/Drag: 无事 (自动旋转已删)
+    const float diff = self->_snap_target - self->_pos;
+    if (fabsf(diff) < 0.004f) {
+        self->_pos = fmodf(self->_snap_target + (float)self->_items.size(),
+                           (float)self->_items.size());
+        self->_rstate = RingState::Idle;
+    } else {
+        self->_pos += diff * 0.20f;
     }
+    self->_applyTransforms();
 }
 
 // ── 全屏大图 ────────────────────────────────────────────────────────────────

@@ -69,9 +69,9 @@ private:
     int  _slotOf(int idx) const;
 
     // ── 2.5D 环形相册 (2026-12-25, 对齐 oneapp 3D 相册观感) ──
-    // 卡片沿椭圆弧排布: 正面居中最大, 侧面 scale_x 压窄+缩小+微倾+渐隐 (LVGL9
-    // transform 拼装, 无真透视)。拖拽拨环/松手吸附/闲置 6s 自动旋转/点正面卡进
-    // 全屏大图。网格保留为可切换视图 (标题栏按钮, NVS gallery_mode)。
+    // 卡片沿椭圆弧排布: 正面居中最大, 侧面 scale_x 压窄+缩小 (LVGL9 transform
+    // 拼装, 无真透视)。拖拽拨环/松手吸附/点正面卡进全屏大图; 不自动旋转 (12-25
+    // 用户反馈卡顿+不操作也在动, 已删)。网格保留为可切换视图 (NVS gallery_mode)。
     void _applyTransforms();      // 按 _pos 摆放全部环卡片 (含 z 序)
     float _wrapD(float d) const;  // 序号差 wrap 到 [-n/2, n/2)
     int  _hitCard(int x) const;   // 点击 x 反算命中的卡片 (变换后命中不可靠)
@@ -123,14 +123,13 @@ private:
     lv_timer_t* _ring_timer = nullptr;      // 30fps 步进 (吸附缓动/自动旋转)
     std::vector<lv_obj_t*> _ring_img;       // 环卡片 lv_image
     float _pos = 0.f;                       // 环浮点位置 [0, n)
-    enum class RingState { Idle, Drag, Snap, Auto };
+    enum class RingState { Idle, Drag, Snap };
     RingState _rstate = RingState::Idle;
     float _snap_target = 0.f;               // 吸附目标 (浮点, 未 wrap)
     float _drag_vel = 0.f;                  // 拖拽瞬时速度 (张/s, EMA 平滑)
     lv_point_t _drag_last{0, 0};            // 上一 PRESSING 点
     lv_point_t _press0{0, 0};               // 本次按压起点 (点击判位移)
     uint32_t _press_t0 = 0;                 // 按下时刻 (算拖拽速度)
-    uint32_t _last_input_ms = 0;            // 闲置计时基准 (自动旋转用)
     int _z_center = -1;                     // 当前居中卡 (z 序只在跨卡时重排)
 
     lv_obj_t* _viewer         = nullptr;
