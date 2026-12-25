@@ -68,19 +68,6 @@ private:
     void _storeSlot(int idx, void* buf);
     int  _slotOf(int idx) const;
 
-    // ── 2.5D 环形相册 (2026-12-25, 对齐 oneapp 3D 相册观感) ──
-    // 卡片沿椭圆弧排布: 正面居中最大, 侧面 scale_x 压窄+缩小 (LVGL9 transform
-    // 拼装, 无真透视)。拖拽拨环/松手吸附/点正面卡进全屏大图; 不自动旋转 (12-25
-    // 用户反馈卡顿+不操作也在动, 已删)。网格保留为可切换视图 (NVS gallery_mode)。
-    void _applyTransforms();      // 按 _pos 摆放全部环卡片 (含 z 序)
-    float _wrapD(float d) const;  // 序号差 wrap 到 [-n/2, n/2)
-    int  _hitCard(int x) const;   // 点击 x 反算命中的卡片 (变换后命中不可靠)
-    void _startSnap(float target);// 吸附动画到目标浮点位
-    static void _ringTimerCb(lv_timer_t* t);
-    static void _stageCb(lv_event_t* e);   // 舞台输入: 拖拽跟随/点击/松手惯性
-    void _stageInput(lv_event_code_t code, lv_indev_t* indev);
-    void _setMode(bool ring);     // 切环/网格 + NVS 记忆
-
     // ── 全屏查看 ──
     void _openViewer(int idx);
     void _closeViewer();          // 幂等
@@ -108,29 +95,13 @@ private:
     lv_obj_t* _scroll     = nullptr;   // 缩略图网格滚动容器
     lv_obj_t* _status_lbl = nullptr;   // 顶栏右侧「共 N 张」/ 加载状态
     std::vector<Item>      _items;
-    std::vector<lv_obj_t*> _tile_img;  // 网格 tile lv_image (下标对齐 _items)
-    std::vector<void*>     _thumb_buf; // 已上屏缩略图缓冲 (环/网格共用)
+    std::vector<lv_obj_t*> _tile_img;  // 每卡 lv_image (下标对齐 _items)
+    std::vector<void*>     _thumb_buf; // 已上屏缩略图缓冲
     bool _list_loaded   = false;
     bool _thumb_started = false;
     uint32_t _list_retry_ms = 0;       // 0 = 下一帧就拉
     int _list_total = 0;               // 服务端总张数 (可能 > 显示上限)
     int _pending_view = -1;            // 清单到之前请求的全屏序号 (桌面调试钩子)
-
-    // ── 环模式状态 (UI 线程) ──
-    bool _mode_ring = true;                 // 当前视图 (NVS gallery_mode)
-    lv_obj_t* _mode_btn  = nullptr;         // 标题栏「环/网格」切换钮
-    lv_obj_t* _stage     = nullptr;         // 环舞台 (收全部触摸输入)
-    lv_timer_t* _ring_timer = nullptr;      // 30fps 步进 (吸附缓动/自动旋转)
-    std::vector<lv_obj_t*> _ring_img;       // 环卡片 lv_image
-    float _pos = 0.f;                       // 环浮点位置 [0, n)
-    enum class RingState { Idle, Drag, Snap };
-    RingState _rstate = RingState::Idle;
-    float _snap_target = 0.f;               // 吸附目标 (浮点, 未 wrap)
-    float _drag_vel = 0.f;                  // 拖拽瞬时速度 (张/s, EMA 平滑)
-    lv_point_t _drag_last{0, 0};            // 上一 PRESSING 点
-    lv_point_t _press0{0, 0};               // 本次按压起点 (点击判位移)
-    uint32_t _press_t0 = 0;                 // 按下时刻 (算拖拽速度)
-    int _z_center = -1;                     // 当前居中卡 (z 序只在跨卡时重排)
 
     lv_obj_t* _viewer         = nullptr;
     lv_obj_t* _viewer_img     = nullptr;
