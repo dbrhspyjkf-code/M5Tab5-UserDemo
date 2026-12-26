@@ -449,8 +449,8 @@ void AppNews::_openDetail(int idx)
     }
     _detail_idx = idx;
 
-    // 全屏遮罩 (layer_top; 点外关) + 卡片 800x620 (2026-11-05 用户要求字号
-    // 加大: 标题 30/正文 30/meta 24; 装不下 → body 竖向滚动查看)
+    // 全屏遮罩 (layer_top; 点外关) + 卡片 1024x576 (2026-12-26 用户指定: 屏幕 1280x720 的 80%×80%;
+    // 字号不变: 标题 30 / 正文 30 / meta 24; 装不下 → body 竖向滚动查看)
     _detail_modal = lv_obj_create(lv_layer_top());
     lv_obj_set_size(_detail_modal, 1280, 720);
     lv_obj_set_pos(_detail_modal, 0, 0);
@@ -465,8 +465,9 @@ void AppNews::_openDetail(int idx)
         static_cast<AppNews*>(lv_event_get_user_data(e))->_closeDetail();
     }, LV_EVENT_CLICKED, this);
 
+    static constexpr int DETAIL_W = 1024, DETAIL_H = 576;
     lv_obj_t* card = lv_obj_create(_detail_modal);
-    lv_obj_set_size(card, 800, 620);
+    lv_obj_set_size(card, DETAIL_W, DETAIL_H);
     lv_obj_center(card);
     lv_obj_set_style_bg_color(card, lv_color_hex(theme::cur().card[0]), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
@@ -484,7 +485,7 @@ void AppNews::_openDetail(int idx)
     lv_obj_t* body = lv_obj_create(card);
     _detail_body = body;
     lv_obj_set_pos(body, 24, 20);
-    lv_obj_set_size(body, 800 - 48, 620 - 40);
+    lv_obj_set_size(body, DETAIL_W - 48, DETAIL_H - 40);
     lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(body, 0, 0);
     lv_obj_set_style_pad_all(body, 10, 0);
