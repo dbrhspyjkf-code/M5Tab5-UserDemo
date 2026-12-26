@@ -61,7 +61,7 @@ static constexpr int EDGE_TAP = 200;       // 全屏页左右边缘点按翻页�
 // LVGL 卡片对象数恒定 48, 无论相册 50 张还是 2000 张都不爆内存 / SDIO)。
 static constexpr int THUMB_SLOTS = 48;     // 槽位数 (> 屏幕可见 16 + 上下预取 16 = 32, 留 16 富余热缓存)
 static constexpr int PREFETCH_ROWS = 2;    // 可见区上下各多预取 2 行
-static constexpr int META_W = 640;         // 全屏左上角时间/地点小牌宽 (容纳 25 汉字, 远离右上按钮)
+static constexpr int LOC_MAX_W = 900;      // 右下角地点最大估算宽度 (超长按 UTF-8 截断)
 
 static inline int cardX(int idx) { return GRID_X0 + (idx % GRID_COLS) * (THUMB_W + GRID_GAP); }
 static inline int cardY(int idx) { return GRID_Y0 + (idx / GRID_COLS) * ROW_H; }
@@ -762,23 +762,18 @@ void AppGallery::_openViewer(int idx)
     lv_obj_center(_viewer_loading);
     lv_obj_clear_flag(_viewer_loading, LV_OBJ_FLAG_CLICKABLE);
 
-    // 左上角: 拍摄时间 + 地点 (2026-12-26, 参考 oneapp .v-meta 毛玻璃黑小牌;
+    // 右下角: 拍摄时间 + 地点 (2026-12-26 用户指定: 右下角显示, 无背景纯文字;
     // 哪样没有就不出那一行, 两样都没有整块隐藏; 不拦点击)
     _viewer_meta = lv_obj_create(_viewer);
-    lv_obj_set_pos(_viewer_meta, 24, 20);
-    lv_obj_set_width(_viewer_meta, META_W);
-    lv_obj_set_height(_viewer_meta, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(_viewer_meta, lv_color_hex(COL_BG), 0);
-    lv_obj_set_style_bg_opa(_viewer_meta, LV_OPA_50, 0);
-    lv_obj_set_style_radius(_viewer_meta, 16, 0);
-    lv_obj_set_style_border_width(_viewer_meta, 1, 0);
-    lv_obj_set_style_border_color(_viewer_meta, lv_color_hex(COL_WHITE), 0);
-    lv_obj_set_style_border_opa(_viewer_meta, LV_OPA_20, 0);
+    lv_obj_set_size(_viewer_meta, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(_viewer_meta, LV_ALIGN_BOTTOM_RIGHT, -24, -20);
+    lv_obj_set_style_bg_opa(_viewer_meta, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(_viewer_meta, 0, 0);
     lv_obj_set_style_shadow_width(_viewer_meta, 0, 0);
-    lv_obj_set_style_pad_hor(_viewer_meta, 18, 0);
-    lv_obj_set_style_pad_ver(_viewer_meta, 10, 0);
-    lv_obj_set_style_pad_row(_viewer_meta, 4, 0);
+    lv_obj_set_style_pad_all(_viewer_meta, 0, 0);
+    lv_obj_set_style_pad_row(_viewer_meta, 2, 0);
     lv_obj_set_flex_flow(_viewer_meta, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(_viewer_meta, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
     lv_obj_clear_flag(_viewer_meta, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(_viewer_meta, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(_viewer_meta, LV_OBJ_FLAG_HIDDEN);
@@ -786,13 +781,13 @@ void AppGallery::_openViewer(int idx)
     _viewer_time = lv_label_create(_viewer_meta);
     lv_obj_set_style_text_font(_viewer_time, zh30(), 0);
     lv_obj_set_style_text_color(_viewer_time, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_text_align(_viewer_time, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_clear_flag(_viewer_time, LV_OBJ_FLAG_CLICKABLE);
 
     _viewer_loc = lv_label_create(_viewer_meta);
-    lv_obj_set_width(_viewer_loc, META_W - 36);
-    lv_label_set_long_mode(_viewer_loc, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(_viewer_loc, zh24(), 0);
     lv_obj_set_style_text_color(_viewer_loc, lv_color_hex(COL_LOC), 0);
+    lv_obj_set_style_text_align(_viewer_loc, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_clear_flag(_viewer_loc, LV_OBJ_FLAG_CLICKABLE);
 
     // 右上角按钮行: [返回] [N / M] (让出左上角给时间/地点小牌)
@@ -894,7 +889,20 @@ void AppGallery::_updateViewerMeta(int idx)
         lv_obj_add_flag(_viewer_time, LV_OBJ_FLAG_HIDDEN);
     }
     if (has_loc) {
-        lv_label_set_text(_viewer_loc, it.loc.c_str());
+        // 超长地名按 UTF-8 估算宽度安全截断 (避免无背景右对齐时向左溢出)
+        std::string s = it.loc;
+        int w = 0;
+        size_t cut = s.size();
+        for (size_t i = 0; i < s.size(); ) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            const size_t len = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+            const int cw = (len == 1) ? 14 : 25;
+            if (w + cw > LOC_MAX_W - 42) { cut = i; break; }
+            w += cw;
+            i += len;
+        }
+        if (cut < s.size()) s = s.substr(0, cut) + "...";
+        lv_label_set_text(_viewer_loc, s.c_str());
         lv_obj_clear_flag(_viewer_loc, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(_viewer_loc, LV_OBJ_FLAG_HIDDEN);
