@@ -81,10 +81,13 @@ private:
     lv_obj_t* _src_btn = nullptr;      // 右上「源设置」
     int _tab = 0;
 
-    // 详情弹窗 (lv_layer_top 上, 随 _closeDetail 显式删除)
-    lv_obj_t* _detail_modal = nullptr;
-    lv_obj_t* _detail_body = nullptr;  // 竖向滚动容器 (左右拨时 clean 重建内容)
-    int       _detail_idx = 0;         // 当前条目下标 (同源内上下条切换)
+    // 详情弹窗 (lv_layer_top 上, 随 _closeDetail 显式异步删除并释放虚化缓冲)
+    lv_obj_t*      _detail_modal  = nullptr;
+    lv_obj_t*      _detail_bg     = nullptr;   // 全屏虚化背景图 (位于卡片底层)
+    lv_draw_buf_t* _detail_bg_buf = nullptr;   // 1280×720 RGB565 虚化缓冲 (关详情后释放, 不常驻)
+    lv_image_dsc_t _detail_bg_dsc{};           // 指向 _detail_bg_buf->data 的描述符
+    lv_obj_t*      _detail_body   = nullptr;   // 竖向滚动容器 (左右拨时 clean 重建内容)
+    int            _detail_idx    = 0;         // 当前条目下标 (同源内上下条切换)
 
     // ── 源设置 (2026-11-21 oneapp 对齐) ──
     void _openSrcSettings();

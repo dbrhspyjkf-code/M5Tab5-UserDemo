@@ -54,6 +54,133 @@ static const lv_font_t* zh20() { return &font_puhui_20_4; }
 
 static const std::string TAG = "news";
 
+namespace {
+// ── 详情弹窗外背景虚化 (2026-12-26) ──────────────────────────────────────────
+// 快照当前屏 (1280×720 RGB565) → 8× 盒滤波降采样 (160×90) → 2 遍 3×3 盒滤波
+// (近似高斯平滑) → 双线性放大回写弹窗四周区域 (跳过居中卡片遮挡区, 省 72% 计算)
+// 并轻压暗至 78% 突出弹窗。scratch 大小 = 2 * tw * th * 2 字节 (28.8KB × 2)。
+void blur_rgb565_outside(lv_draw_buf_t* buf, uint16_t* scratch, int tw, int th,
+                         int skip_x0, int skip_y0, int skip_x1, int skip_y1)
+{
+    const int w = buf->header.w;
+    const int h = buf->header.h;
+    const int stride_px = buf->header.stride / 2;
+    auto* px    = reinterpret_cast<uint16_t*>(buf->data);
+    uint16_t* a = scratch;
+    uint16_t* b = scratch + (size_t)tw * th;
+
+    // 1) 8× 盒滤波降采样 w×h → tw×th
+    for (int ty = 0; ty < th; ty++) {
+        int y0 = (int)((int64_t)ty * h / th);
+        int y1 = (int)((int64_t)(ty + 1) * h / th);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int tx = 0; tx < tw; tx++) {
+            int x0 = (int)((int64_t)tx * w / tw);
+            int x1 = (int)((int64_t)(tx + 1) * w / tw);
+            if (x1 <= x0) x1 = x0 + 1;
+            uint32_t rs = 0, gs = 0, bs = 0;
+            for (int y = y0; y < y1; y++) {
+                const uint16_t* row = px + (size_t)y * stride_px;
+                for (int x = x0; x < x1; x++) {
+                    uint16_t p = row[x];
+                    rs += (p >> 11) & 0x1F;
+                    gs += (p >> 5)  & 0x3F;
+                    bs +=  p        & 0x1F;
+                }
+            }
+            uint32_t n = (uint32_t)((y1 - y0) * (x1 - x0));
+            a[(size_t)ty * tw + tx] =
+                (uint16_t)(((rs / n) << 11) | ((gs / n) << 5) | (bs / n));
+        }
+    }
+
+    // 2) 对 tw×th 小图做 2 遍 3×3 盒滤波 (近似高斯模糊, 去块感, 耗时 <1ms)
+    auto box3x3 = [&](const uint16_t* src, uint16_t* dst) {
+        for (int y = 0; y < th; y++) {
+            int ym = y > 0 ? y - 1 : 0;
+            int yp = y + 1 < th ? y + 1 : th - 1;
+            for (int x = 0; x < tw; x++) {
+                int xm = x > 0 ? x - 1 : 0;
+                int xp = x + 1 < tw ? x + 1 : tw - 1;
+                uint32_t rs = 0, gs = 0, bs = 0;
+                const int ys[3] = {ym, y, yp};
+                const int xs[3] = {xm, x, xp};
+                for (int yy : ys) {
+                    for (int xx : xs) {
+                        uint16_t p = src[(size_t)yy * tw + xx];
+                        rs += (p >> 11) & 0x1F;
+                        gs += (p >> 5)  & 0x3F;
+                        bs +=  p        & 0x1F;
+                    }
+                }
+                // 9 等分定点近似 (÷9): 65536/9 = 7282
+                uint32_t r = (rs * 7282u) >> 16;
+                uint32_t g = (gs * 7282u) >> 16;
+                uint32_t bl = (bs * 7282u) >> 16;
+                dst[(size_t)y * tw + x] =
+                    (uint16_t)((r << 11) | (g << 5) | bl);
+            }
+        }
+    };
+    box3x3(a, b);
+    box3x3(b, a);
+
+    // 3) 双线性放大回写四周可见区域 (跳过居中卡片覆盖区) + 轻压暗至 78%
+    constexpr int FP = 16;
+    constexpr int32_t ONE = 1 << FP;
+    const int32_t dy_step = (int32_t)(((int64_t)th * ONE) / h);
+    const int32_t dx_step = (int32_t)(((int64_t)tw * ONE) / w);
+    auto dim78 = [](uint32_t r, uint32_t g, uint32_t bl) -> uint16_t {
+        r  = (r  * 200u) >> 8;   // ≈ 78%
+        g  = (g  * 200u) >> 8;
+        bl = (bl * 200u) >> 8;
+        return (uint16_t)((r << 11) | (g << 5) | bl);
+    };
+    for (int y = 0; y < h; y++) {
+        const bool in_y = (y >= skip_y0 && y < skip_y1);
+        int32_t syf = dy_step * (2 * y + 1) / 2 - ONE / 2;
+        int y0 = syf >> FP;
+        if (y0 < 0) y0 = 0;
+        if (y0 > th - 1) y0 = th - 1;
+        int y1 = y0 + 1;
+        if (y1 > th - 1) y1 = th - 1;
+        int32_t wy = syf - (y0 << FP);
+        if (wy < 0) wy = 0;
+        if (wy > ONE) wy = ONE;
+
+        uint16_t* out = px + (size_t)y * stride_px;
+        int32_t sxf = dx_step / 2 - ONE / 2;
+        for (int x = 0; x < w; x++, sxf += dx_step) {
+            if (in_y && x >= skip_x0 && x < skip_x1) continue;   // 被弹窗卡片完全遮盖
+            int x0 = sxf >> FP;
+            if (x0 < 0) x0 = 0;
+            if (x0 > tw - 1) x0 = tw - 1;
+            int x1 = x0 + 1;
+            if (x1 > tw - 1) x1 = tw - 1;
+            int32_t wx = sxf - (x0 << FP);
+            if (wx < 0) wx = 0;
+            if (wx > ONE) wx = ONE;
+            uint16_t p00 = a[(size_t)y0 * tw + x0], p10 = a[(size_t)y0 * tw + x1];
+            uint16_t p01 = a[(size_t)y1 * tw + x0], p11 = a[(size_t)y1 * tw + x1];
+            uint32_t r00 = (p00 >> 11) & 0x1F, g00 = (p00 >> 5) & 0x3F, b00 = p00 & 0x1F;
+            uint32_t r10 = (p10 >> 11) & 0x1F, g10 = (p10 >> 5) & 0x3F, b10 = p10 & 0x1F;
+            uint32_t r01 = (p01 >> 11) & 0x1F, g01 = (p01 >> 5) & 0x3F, b01 = p01 & 0x1F;
+            uint32_t r11 = (p11 >> 11) & 0x1F, g11 = (p11 >> 5) & 0x3F, b11 = p11 & 0x1F;
+            uint32_t r0 = r00 + (((int32_t)(r10 - r00) * wx) >> FP);
+            uint32_t g0 = g00 + (((int32_t)(g10 - g00) * wx) >> FP);
+            uint32_t b0 = b00 + (((int32_t)(b10 - b00) * wx) >> FP);
+            uint32_t r1 = r01 + (((int32_t)(r11 - r01) * wx) >> FP);
+            uint32_t g1 = g01 + (((int32_t)(g11 - g01) * wx) >> FP);
+            uint32_t b1 = b01 + (((int32_t)(b11 - b01) * wx) >> FP);
+            uint32_t r = r0 + (((int32_t)(r1 - r0) * wy) >> FP);
+            uint32_t g = g0 + (((int32_t)(g1 - g0) * wy) >> FP);
+            uint32_t bl = b0 + (((int32_t)(b1 - b0) * wy) >> FP);
+            out[x] = dim78(r, g, bl);
+        }
+    }
+}
+}  // namespace
+
 AppNews::AppNews()
 {
     setAppInfo().name = "新闻";
@@ -449,13 +576,37 @@ void AppNews::_openDetail(int idx)
     }
     _detail_idx = idx;
 
-    // 全屏遮罩 (layer_top; 点外关) + 卡片 1024x576 (2026-12-26 用户指定: 屏幕 1280x720 的 80%×80%;
-    // 字号不变: 标题 30 / 正文 30 / meta 24; 装不下 → body 竖向滚动查看)
+    // 弹窗尺寸: 1280×720 的 85% = 1088×612 (2026-12-26 用户指定; 居中后边距 x=96, y=54)
+    static constexpr int DETAIL_W = 1088, DETAIL_H = 612;
+    static constexpr int CARD_X0 = (1280 - DETAIL_W) / 2;
+    static constexpr int CARD_Y0 = (720 - DETAIL_H) / 2;
+
+#if LV_USE_SNAPSHOT
+    // 打开遮罩前先快照底层新闻页并虚化四周 (失败静默回退半透明黑遮罩)
+    lv_draw_buf_t* bg_buf = lv_draw_buf_create(1280, 720, LV_COLOR_FORMAT_RGB565, 0);
+    if (bg_buf) {
+        lv_obj_t* cur_scr = lv_screen_active();
+        if (cur_scr && lv_snapshot_take_to_draw_buf(cur_scr, LV_COLOR_FORMAT_RGB565, bg_buf) == LV_RESULT_OK) {
+            static constexpr int TW = 160, TH = 90;
+            auto* scratch = static_cast<uint16_t*>(malloc((size_t)TW * TH * 2 * sizeof(uint16_t)));
+            if (scratch) {
+                blur_rgb565_outside(bg_buf, scratch, TW, TH,
+                                    CARD_X0, CARD_Y0, CARD_X0 + DETAIL_W, CARD_Y0 + DETAIL_H);
+                free(scratch);
+                _detail_bg_buf = bg_buf;
+                bg_buf = nullptr;
+            }
+        }
+        if (bg_buf) lv_draw_buf_destroy(bg_buf);
+    }
+#endif
+
+    // 全屏遮罩 (layer_top; 点外关): 虚化成功时透明直接铺虚化图, 失败时回退 60% 黑遮罩
     _detail_modal = lv_obj_create(lv_layer_top());
     lv_obj_set_size(_detail_modal, 1280, 720);
     lv_obj_set_pos(_detail_modal, 0, 0);
     lv_obj_set_style_bg_color(_detail_modal, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(_detail_modal, LV_OPA_60, 0);
+    lv_obj_set_style_bg_opa(_detail_modal, _detail_bg_buf ? LV_OPA_TRANSP : LV_OPA_60, 0);
     lv_obj_set_style_border_width(_detail_modal, 0, 0);
     lv_obj_set_style_radius(_detail_modal, 0, 0);
     lv_obj_set_style_pad_all(_detail_modal, 0, 0);
@@ -465,7 +616,21 @@ void AppNews::_openDetail(int idx)
         static_cast<AppNews*>(lv_event_get_user_data(e))->_closeDetail();
     }, LV_EVENT_CLICKED, this);
 
-    static constexpr int DETAIL_W = 1024, DETAIL_H = 576;
+    if (_detail_bg_buf) {
+        _detail_bg_dsc.header.magic  = LV_IMAGE_HEADER_MAGIC;
+        _detail_bg_dsc.header.cf     = LV_COLOR_FORMAT_RGB565;
+        _detail_bg_dsc.header.w      = _detail_bg_buf->header.w;
+        _detail_bg_dsc.header.h      = _detail_bg_buf->header.h;
+        _detail_bg_dsc.header.stride = _detail_bg_buf->header.stride;
+        _detail_bg_dsc.data_size     = _detail_bg_buf->data_size;
+        _detail_bg_dsc.data          = static_cast<const uint8_t*>(_detail_bg_buf->data);
+
+        _detail_bg = lv_image_create(_detail_modal);
+        lv_image_set_src(_detail_bg, &_detail_bg_dsc);
+        lv_obj_set_pos(_detail_bg, 0, 0);
+        lv_obj_clear_flag(_detail_bg, LV_OBJ_FLAG_CLICKABLE);
+    }
+
     lv_obj_t* card = lv_obj_create(_detail_modal);
     lv_obj_set_size(card, DETAIL_W, DETAIL_H);
     lv_obj_center(card);
@@ -569,11 +734,24 @@ void AppNews::_detailSwipe(int dir)
 
 void AppNews::_closeDetail()
 {
-    if (_detail_modal) {
-        lv_obj_delete(_detail_modal);   // layer_top 上的遮罩+卡片整树删
-        _detail_modal = nullptr;
-        _detail_body = nullptr;
-    }
+    if (!_detail_modal) return;
+    // 异步销毁: 先删 _detail_modal (含 _detail_bg lv_image), 再释放虚化像素缓冲。
+    // 可能在 _detail_modal CLICKED 回调内被调用, 不能同步删正在派发事件的对象。
+    struct DoomedDetail {
+        lv_obj_t* modal;
+        lv_draw_buf_t* buf;
+    };
+    auto* d = new DoomedDetail{_detail_modal, _detail_bg_buf};
+    _detail_modal = nullptr;
+    _detail_bg = nullptr;
+    _detail_bg_buf = nullptr;
+    _detail_body = nullptr;
+    lv_async_call([](void* p) {
+        auto* d = static_cast<DoomedDetail*>(p);
+        if (d->modal) lv_obj_delete(d->modal);
+        if (d->buf) lv_draw_buf_destroy(d->buf);
+        delete d;
+    }, d);
 }
 
 // ── 源设置弹窗 (oneapp S 键视图同款: 全源列表 显隐/加/改/删) ────────────────
