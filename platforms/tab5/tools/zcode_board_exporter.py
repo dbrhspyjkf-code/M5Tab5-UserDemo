@@ -8,8 +8,9 @@ ZCode 桌面端没有对外开放的任务状态 API (127.0.0.1:47821/56510 是 
 
 状态判定 (全部取自库):
   running  model_usage / tool_usage 有 status='running' 行        → 正在执行
-  waiting  本轮未收尾 (最新 turn_id 在 turn_usage 里没有行) 但没有在跑的
-           调用, 且已静默 >= WAIT_QUIET_S 秒                       → 等待确认/输入
+           或本轮未收尾但静默 < WAIT_QUIET_S 秒 (act="gap", 调用间空档)
+  waiting  本轮未收尾 (最新 turn_id 在 turn_usage 里没有行), 没有在跑的调用,
+           且已静默 >= WAIT_QUIET_S 秒                            → 等待确认/输入
   idle     会话仍挂在活着的 CLI 进程里 (session_runtime_presence), 没有未收尾的轮次
   recent   最近 RECENT_S 秒内结束过轮次的会话 (session.last_outcome)
 
@@ -41,7 +42,8 @@ ZCODE_DB = os.path.expanduser("~/.zcode/cli/db/db.sqlite")
 
 RECENT_S = 7 * 86400      # 「最近结束」回看窗口
 ACTIVITY_S = 24 * 3600    # running 行只认最近 24 小时 (更早的 = 崩溃残留)
-WAIT_QUIET_S = 5          # 本轮未收尾但静默 >= 5s 才算「等待」(防换步骤时闪变)
+WAIT_QUIET_S = 20         # 本轮未收尾但静默 >= 20s 才算「等待」(两次调用之间的
+                          # 客户端处理空档常有 5-15s, 太短会误判并让卡片来回跳)
 MAX_LIVE = 12             # running / waiting / idle 各自最多输出条数
 MAX_RECENT = 10
 MAX_TODO = 16
@@ -338,10 +340,18 @@ def collect():
             running.append(e)
         for sid in open_ids:
             e = _live_entry(db, sessions[sid], now)
-            if e.get("turn_open") and e.get("quiet", 0) >= WAIT_QUIET_S:
+            if e.get("turn_open"):
+                # 本轮未收尾但没有在跑的调用: 两次模型/工具调用之间常有 >5s 的
+                # 客户端处理空档 (2026-12-26 真机日志实锤, 5s 阈值会让卡片在
+                # 执行中/等待确认/空闲之间来回跳)。短空档仍算执行中 (act="gap"),
+                # 静默满 WAIT_QUIET_S 才判「等待确认」。
+                e["act"] = "gap"
                 if sid in kids:
                     e["kids"] = kids[sid]
-                waiting.append(e)
+                if e.get("quiet", 0) >= WAIT_QUIET_S:
+                    waiting.append(e)
+                else:
+                    running.append(e)
             else:
                 idle.append(e)
 
