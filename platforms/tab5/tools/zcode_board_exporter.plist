@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ZCode 看板导出服务 (Tab5 app_zcode 数据源, 2026-12-26)。
+     安装: cp 到 ~/Library/LaunchAgents/com.leenzhou.zcode-board.plist 后
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.leenzhou.zcode-board.plist
+     改了脚本后重载: launchctl kickstart -k gui/$(id -u)/com.leenzhou.zcode-board -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.leenzhou.zcode-board</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/leenzhou/Projects/M5Tab5/M5Tab5-UserDemo-yrobot-cockpit/platforms/tab5/tools/zcode_board_exporter.py</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/zcode-board.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/zcode-board.log</string>
+</dict>
+</plist>

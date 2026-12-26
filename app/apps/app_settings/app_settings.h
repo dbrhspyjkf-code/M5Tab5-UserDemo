@@ -76,6 +76,10 @@ public:
     void setHermesAppId(int id) { _hermes_id = id; }
     void openHermes();    // 工具页 tile → 打开 Hermes app
 
+    // AppZcode (ZCode 看板: Mac 上 ZCode 正在执行的任务, 直连 Mac :8797 导出服务) 的 mooncake app id.
+    void setZcodeAppId(int id) { _zcode_id = id; }
+    void openZcode();    // 工具页 tile → 打开 ZCode 看板
+
     // ── 主页信封角标 ──
     // 2026-11-23 起取消后台定时拉取 (原主页 120s fetchEmail 轮询已整体删除):
     // 只在打开邮件页时由 mailcFetchAccts worker 按需 sweep 并写入此值, 主页
@@ -112,6 +116,7 @@ private:
     int _yt_id        = -1;
     int _schedule_id  = -1;
     int _hermes_id    = -1;
+    int _zcode_id     = -1;
 
     lv_indev_t* _gesture_indev = nullptr;
     lv_obj_t*   _scr        = nullptr;
@@ -325,4 +330,5 @@ private:
     static void _toolYt_cb(lv_event_t* e);      // tools tile → open 油管 (2026-11-06)
     static void _toolSchedule_cb(lv_event_t* e); // tools tile → open 日程 (2026-12-01)
     static void _toolHermes_cb(lv_event_t* e);   // tools tile → open Hermes (2026-12-02)
+    static void _toolZcode_cb(lv_event_t* e);    // tools tile → open ZCode 看板 (2026-12-26)
 };

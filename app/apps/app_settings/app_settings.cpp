@@ -579,10 +579,11 @@ void AppSettings::_buildToolsPage()
 #ifdef PLATFORM_BUILD_WEB
     constexpr int TW = 296, TH = 160, GAP_X = 16, GAP_Y = 12, MARGIN = 24, Y0 = 20;
 #else
-    // 4 列 × 4 行 (2026-12-19 健康 app 移除后 16 项, 用户指定排满 4×4:
-    // TH 128→160, GAP_Y 10→12, Y0 16→20 恢复 4 行几何,
-    // 末行底 20 + 3*172 + 160 = 696 < 720 一屏装下, 页面不滚动防吞上拨)
-    constexpr int TW = 296, TH = 160, GAP_X = 16, GAP_Y = 12, MARGIN = 24, Y0 = 20;
+    // 4 列 × 5 行一屏装下 (2026-12-26 加第 17 项 ZCode 看板: 回到 2026-12-02
+    // Hermes 入列时的 5 行几何 TH 160→128, GAP_Y 12→10, Y0 20→16; 12-19 的
+    // 4×4 TH160 是 16 项时的排法。
+    // 末行底 16 + 4*138 + 128 = 696 < 720 一屏装下, 页面不滚动防吞上拨)
+    constexpr int TW = 296, TH = 128, GAP_X = 16, GAP_Y = 10, MARGIN = 24, Y0 = 16;
 #endif
     auto make_tile = [&](int col, int row, const lv_image_dsc_t* img, int img_w,
                          const char* label, lv_event_cb_t cb,
@@ -884,6 +885,19 @@ void AppSettings::_buildToolsPage()
                 tool_accent_rect(tile, C_ACCENT, icx + 24, icy - 16, 20, 6, 3);
                 tool_accent_rect(tile, C_ACCENT, icx + 24, icy - 3,  15, 6, 3);
                 lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
+            } else if (kind == 19) {
+                // ZCode — 看板: 圆角板 + 顶栏条 + 三列高低不一的卡片条
+                // (2026-12-26 ZCode 看板 tile: Mac 上 ZCode 执行中的任务)
+                const int IW = 96;
+                const int start = (TW - IW - ICON_GAP - name_w) / 2;
+                const int top = TH / 2 - IW / 2;
+                const int fx = start + 6, fy = top + 10;
+                tool_accent_frame(tile, C_ACCENT, fx, fy, 84, 76, 12, 6);      // 板身
+                tool_accent_rect(tile, C_ACCENT, fx + 12, fy + 12, 60, 8, 4);   // 顶栏条
+                tool_accent_rect(tile, C_ACCENT, fx + 12, fy + 28, 14, 30, 3);  // 列 1
+                tool_accent_rect(tile, C_ACCENT, fx + 35, fy + 28, 14, 42, 3);  // 列 2
+                tool_accent_rect(tile, C_ACCENT, fx + 58, fy + 28, 14, 20, 3);  // 列 3
+                lv_obj_align(name, LV_ALIGN_LEFT_MID, start + IW + ICON_GAP, 0);
             } else {
                 // 3x3 实心圆点网格, 象征 8x8 LED 矩阵缩略图.
                 // 不用 LV_SYMBOL_BULLET (依赖字体覆盖, 16px montserrat 渲染可能出方框),
@@ -931,8 +945,8 @@ void AppSettings::_buildToolsPage()
     // (2026-11-05: 计时器入口自主页迁入工具页, web 版主页按钮位让给「想法」)
     make_tile(1, 2, nullptr, 130, "计时器", _toolTimer_cb, 256, 12, -1, 14);
 #else
-    // 4×4 网格 (2026-12-19 健康 tile 移除后 16 项排满, 顺序 = 原 5 行布局按行
-    // 优先压缩, Hermes 自第 5 行并入末格) — 图标全部走 make_tile 图形分支,
+    // 4×5 网格 (2026-12-26 加第 17 项 ZCode 看板, 回到 5 行几何, 见上方常量;
+    // 前 16 项位置不动 = 12-19 的 4×4 排法) — 图标全部走 make_tile 图形分支,
     // 线条随主题强调色, 原静态图 calc_icon/fx_icon/unit_icon/lora_logo 已弃用.
     // (2026-10-30: 灯阵 tile 已随 app_unit_puzzle 整体移除)
     // 第 1 行第 1 列: 计算器 (kind=5)
@@ -984,6 +998,10 @@ void AppSettings::_buildToolsPage()
     // 第 4 行第 4 列: Hermes (Hermes Gadget v1 客户端, 连 OrangePi :8765/gadget,
     //   参考 CardputerZero hermes-gadget; 2026-12-02) 图标走 kind=18 飞翼圆环分支
     make_tile(3, 3, nullptr, 130, "Hermes", _toolHermes_cb, 256, 12, -1, 18);
+
+    // 第 5 行第 1 列: ZCode 看板 (Mac 上 ZCode 正在执行的任务, 直连 Mac :8797
+    //   只读导出服务 zcode_board_exporter.py; 2026-12-26) 图标走 kind=19 看板分支
+    make_tile(0, 4, nullptr, 130, "ZCode", _toolZcode_cb, 256, 12, -1, 19);
 #endif  // !PLATFORM_BUILD_WEB
 }
 
@@ -1120,6 +1138,19 @@ void AppSettings::openHermes()
 void AppSettings::_toolHermes_cb(lv_event_t* e)
 {
     static_cast<AppSettings*>(lv_event_get_user_data(e))->openHermes();
+}
+
+void AppSettings::openZcode()
+{
+    if (_zcode_id > 0) {
+        _tools_page = nullptr;   // 子 app 打开后本页随 _scr 一起由 onClose 清
+        mooncake::GetMooncake().openApp(_zcode_id);
+    }
+}
+
+void AppSettings::_toolZcode_cb(lv_event_t* e)
+{
+    static_cast<AppSettings*>(lv_event_get_user_data(e))->openZcode();
 }
 
 void AppSettings::openStocks()

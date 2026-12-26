@@ -33,6 +33,7 @@
 #include "app_schedule/app_schedule.h"
 #ifndef PLATFORM_BUILD_WEB
 #include "app_hermes/app_hermes.h"
+#include "app_zcode/app_zcode.h"
 #endif
 #include <cstdlib>
 #include <cstring>
@@ -142,6 +143,10 @@ inline void on_install_apps()
 
     auto hm_uptr = std::make_unique<AppHermes>();
     AppHermes* hermes = hm_uptr.get();       // Hermes: 工具页入口 (hermes-gadget.v1)
+
+    // ZCode 看板仅设备固件 (web 端冻结不接入)
+    auto zc_uptr = std::make_unique<AppZcode>();
+    AppZcode* zcode = zc_uptr.get();         // ZCode 看板: 工具页入口 (Mac 上 ZCode 执行中的任务)
 #endif
 
 #ifndef PLATFORM_BUILD_WEB
@@ -178,6 +183,7 @@ inline void on_install_apps()
     int yt_id  = mooncake::GetMooncake().installApp(std::move(yt_uptr));
     int sc_id  = mooncake::GetMooncake().installApp(std::move(sc_uptr));
     int hm_id  = mooncake::GetMooncake().installApp(std::move(hm_uptr));
+    int zc_id  = mooncake::GetMooncake().installApp(std::move(zc_uptr));
 #endif
 
     // ── Wire close callbacks ──
@@ -196,6 +202,10 @@ inline void on_install_apps()
     });
     // Hermes (hermes-gadget.v1 客户端) 同从「工具」页打开, 上拨返回工具页.
     hermes->setCloseCallback([set_id]() {
+        mooncake::GetMooncake().openApp(set_id);
+    });
+    // ZCode 看板同从「工具」页打开, 上拨返回工具页 (2026-12-26).
+    zcode->setCloseCallback([set_id]() {
         mooncake::GetMooncake().openApp(set_id);
     });
 #endif
@@ -264,6 +274,8 @@ inline void on_install_apps()
     gallery->setBlocker([idle](bool b) { idle->setBlocked(b); });
     // 行情页盯盘期间前台独占 (2026-12-16 用户指定: 看盘时不被屏保打断)
     stocks->setBlocker([idle](bool b) { idle->setBlocked(b); });
+    // ZCode 看板盯任务期间前台独占 (2026-12-26: 盯执行中的任务时不被屏保打断)
+    zcode->setBlocker([idle](bool b) { idle->setBlocked(b); });
 #endif
     // 后台播放: 主页状态栏音符图标读收音机流状态 (在播→显示, 点按回收音机)
     home->setNowPlayingGetter([radio]() -> std::string { return radio->streamInfo(); });
@@ -294,6 +306,7 @@ inline void on_install_apps()
     settings->setYtAppId(yt_id);
     settings->setScheduleAppId(sc_id);
     settings->setHermesAppId(hm_id);
+    settings->setZcodeAppId(zc_id);
     // 主页「提醒 / 日程」卡点击直达日程 app (2026-12-01; 卡数据源也是同一份)
     home->setOpenScheduleHandler([sc_id]() { mooncake::GetMooncake().openApp(sc_id); });
 #endif
@@ -332,6 +345,7 @@ inline void on_install_apps()
         else if (strcmp(want, "games") == 0) mooncake::GetMooncake().openApp(gm_id);
         else if (strcmp(want, "youtube") == 0) mooncake::GetMooncake().openApp(yt_id);
         else if (strcmp(want, "schedule") == 0) mooncake::GetMooncake().openApp(sc_id);
+        else if (strcmp(want, "zcode") == 0) mooncake::GetMooncake().openApp(zc_id);
 #endif
     }
 #endif
@@ -387,6 +401,7 @@ inline void on_install_apps()
     home->addCandidate("youtube", "油 管", yt_id);
     home->addCandidate("schedule", "日 程", sc_id);
     home->addCandidate("hermes", "Hermes", hm_id);
+    home->addCandidate("zcode", "ZCode", zc_id);
     home->addCandidate("reachy", "Reachy", re_id);
     home->addCandidate("rfid", "RFID", rf_id);
 #endif

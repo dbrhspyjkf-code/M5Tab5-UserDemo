@@ -14,6 +14,7 @@ docs/superpowers/
 app/apps/app_ha/secrets.h
 app/apps/app_stocks/secrets.h
 app/apps/app_hermes/secrets.h
+app/apps/app_zcode/secrets.h
 
 # Agent tooling artifacts
 memory/
