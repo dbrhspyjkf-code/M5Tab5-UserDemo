@@ -52,15 +52,16 @@ inline std::string dirZh(int deg)
     return std::string(s[idx]) + "风";
 }
 
-// 单请求 = 当前实况 (卡片 + 详情头三行) + 未来 6 天预报 (详情弹窗)
-// (缓冲 400: GCC format-truncation 静态分析按 %.4f 最坏展开算, 280 不够)
+// 单请求 = 当前实况 (卡片 + 详情头三行) + 未来 6 天预报 (详情弹窗)。
+// is_day (2026-12-27): 天气状况图标昼夜版选图 (晴→月亮 / 多云→月亮伴云)。
+// (缓冲 416: GCC format-truncation 静态分析按 %.4f 最坏展开算, 280 不够)
 inline std::string forecastUrl(double lat, double lon)
 {
-    char url[400];
+    char url[416];
     snprintf(url, sizeof(url),
              "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
              "&current=temperature_2m,relative_humidity_2m,dew_point_2m,weather_code,"
-             "cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m"
+             "cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,is_day"
              "&daily=weather_code,temperature_2m_max,temperature_2m_min,uv_index_max"
              "&timezone=auto&forecast_days=6",
              lat, lon);

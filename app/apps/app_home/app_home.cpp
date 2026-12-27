@@ -13,6 +13,7 @@
 #include "../app_voice_input/app_voice_input.h"
 #include "../app_ha/ha_weather.h"          // 网络弹窗 hostOnly 解析 (天气已不依赖)
 #include "../utils/weather/open_meteo.h"
+#include "../utils/weather/weather_icons.h"   // 天气状况图标 (oneapp 同款和风线稿)
 #include "../app_settings/app_settings.h"
 #include "../utils/datetime/lunar_calendar.h"
 #include "../utils/theme/theme.h"
@@ -311,13 +312,17 @@ void AppHome::onOpen()
     lv_obj_set_style_transform_pivot_x(_status_lunar, LV_PCT(50), 0);
     lv_obj_set_style_transform_pivot_y(_status_lunar, LV_PCT(50), 0);
 
-    // Weather row (tap → detailed weather dialog): temperature (latin font,
-    // has °) + condition (zh font), centered in dark ink.
+    // Weather row (tap → detailed weather dialog): condition icon + temperature
+    // (latin font, has °) + condition (zh font), centered in dark ink.
+    // 天气状况图标 (2026-12-27, 参考 oneapp 主页天气图标): 和风线稿 A8 蒙版挂在
+    // 温度左侧同行 (hero 卡纵向排满, 放不下 oneapp 那种图标独占一行)。行高随之
+    // 40 → 图标边长, 中心锁 y=222 不动: 上下各多占 8px (上距农历行 ~12px, 下距
+    // 每日一句典型 3 行内容 ~8px; 更长的句子原本就上溢贴天气块)。
     lv_obj_t* wbox = lv_obj_create(hero);
     // 宽度给足 (392≈卡宽): SIZE_CONTENT 会按未缩放文字算宽, 容器默认裁剪会截掉
     // 子标签 1.25x 溢出部分 (「多云」的云被截半); OVERFLOW_VISIBLE 在 9.2 只放宽
     // 到容器自身 ext draw size (无变换=0) 不管用, 直接给宽到卡缘
-    lv_obj_set_size(wbox, 400 - 8, 40);
+    lv_obj_set_size(wbox, 400 - 8, wx_icon::kSize);
     lv_obj_set_style_bg_opa(wbox, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(wbox, 0, 0);
     lv_obj_set_style_pad_all(wbox, 0, 0);
@@ -325,7 +330,14 @@ void AppHome::onOpen()
     lv_obj_set_flex_flow(wbox, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(wbox, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(wbox, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-    lv_obj_align(wbox, LV_ALIGN_TOP_MID, 0, 202);
+    lv_obj_align(wbox, LV_ALIGN_TOP_MID, 0, 222 - wx_icon::kSize / 2);
+
+    // 图标随主题色 (与同行温度/条件文字同 text_hi); 无数据先隐藏 (flex 跳过
+    // 隐藏项, 不占位), onRunning 拿到缓存后 set_src + 显示。不可点 (lv_image
+    // 默认) → 点击落到 wbox 的天气详情路由。
+    _status_wicon = lv_image_create(wbox);
+    lv_obj_set_style_image_recolor(_status_wicon, lv_color_hex(theme::cur().text_hi), 0);
+    lv_obj_add_flag(_status_wicon, LV_OBJ_FLAG_HIDDEN);
 
     _status_wtemp = lv_label_create(wbox);
     // 数字用 zh 字体 (与 44.11 元同款): montserrat 同尺寸下笔画粗、视觉偏大 (用户反馈)
@@ -753,6 +765,19 @@ void AppHome::onRunning()
         std::lock_guard<std::mutex> lk(_weather_mutex);
         if (!_weather_temp.empty()) lv_label_set_text(_status_wtemp, _weather_temp.c_str());
         if (!_weather_cond.empty()) lv_label_set_text(_status_wcond, _weather_cond.c_str());
+        // 状况图标: 缓存键变了才换图 (同图每秒 tick 零开销)。已显示的键记在对象
+        // user_data (id+1, 0 = 未挂): rebuild 重建对象后自动重挂, 不用另清状态
+        if (_status_wicon && _weather_icon >= 0) {
+            int shown = (int)(intptr_t)lv_obj_get_user_data(_status_wicon) - 1;
+            if (shown != _weather_icon) {
+                auto id = (wx_icon::Id)_weather_icon;
+                lv_image_set_src(_status_wicon, wx_icon::image(id));
+                lv_obj_set_user_data(_status_wicon, (void*)(intptr_t)(_weather_icon + 1));
+                lv_obj_clear_flag(_status_wicon, LV_OBJ_FLAG_HIDDEN);
+                mclog::tagInfo(_tag, "weather {} {} icon={}", _weather_temp, _weather_cond,
+                               wx_icon::name(id));
+            }
+        }
     }
 
     // Weather-detail popup: worker finished → 原地换文字 (卡片固定 840x580,
@@ -838,6 +863,7 @@ void AppHome::onRunning()
             // 行数变化后重新贴回分隔线上方 (UI 线程; worker 里做会栈溢出崩溃)
             lv_obj_update_layout(_ipo_lbl);
             lv_obj_align_to(_ipo_lbl, _hero_div, LV_ALIGN_OUT_TOP_MID, 0, -6);
+            _layoutHeroSentence();   // 新股块占了下方空间 → 每日一句重新落位
         }
         if (_dash_sent_en && !_dash_sent_en_txt.empty()
             && _dash_sent_en_txt.compare(lv_label_get_text(_dash_sent_en)) != 0)
@@ -855,10 +881,16 @@ void AppHome::onRunning()
             if (_hero_sent_cn && lv_obj_get_style_text_font(_hero_sent_cn, 0) != want)
                 lv_obj_set_style_text_font(_hero_sent_cn, want, 0);
         }
-        if (_hero_sent_en && _hero_sent_en_txt.compare(lv_label_get_text(_hero_sent_en)) != 0)
+        bool sent_changed = false;
+        if (_hero_sent_en && _hero_sent_en_txt.compare(lv_label_get_text(_hero_sent_en)) != 0) {
             lv_label_set_text(_hero_sent_en, _hero_sent_en_txt.c_str());
-        if (_hero_sent_cn && _hero_sent_cn_txt.compare(lv_label_get_text(_hero_sent_cn)) != 0)
+            sent_changed = true;
+        }
+        if (_hero_sent_cn && _hero_sent_cn_txt.compare(lv_label_get_text(_hero_sent_cn)) != 0) {
             lv_label_set_text(_hero_sent_cn, _hero_sent_cn_txt.c_str());
+            sent_changed = true;
+        }
+        if (sent_changed) _layoutHeroSentence();
         if (_dash_ds)  lv_label_set_text(_dash_ds,  _dash_ds_txt.c_str());
         if (_dash_ag1) lv_label_set_text(_dash_ag1, _dash_ag1_txt.c_str());
         if (_dash_ag2) lv_label_set_text(_dash_ag2, _dash_ag2_txt.c_str());
@@ -1016,6 +1048,7 @@ void AppHome::_fetch_weather()
             std::lock_guard<std::mutex> lk(_weather_mutex);
             _weather_temp = temp;
             _weather_cond = cond;
+            _weather_icon = (int)wx_icon::fromWmo(code, cur.value("is_day", 1) != 0);
             _wx_text = out;
         } catch (...) {}
         _wx_ready.store(true);
@@ -1046,6 +1079,39 @@ void AppHome::_sentenceNext()
     std::lock_guard<std::mutex> lk(_dash_mutex);
     _hero_sent_en_txt = std::move(s.en);
     _hero_sent_cn_txt = std::move(s.cn);
+}
+
+// hero 每日一句落位 (2026-12-27, 天气状况图标上线时加): 默认在 sbox (y=246,
+// 高 150) 内垂直居中, 长句居中后上溢会压到天气行 (按 onRunning 的行数估算,
+// 约 1/6 的句子顶边到 222; 天气图标行底 250 → 盖住图标下沿)。规则: 下移到
+// 图标下方后整体放得下 (不撞新股块 / 分隔线) 才下移, 否则维持原居中溢出
+// (与此前一致, 不更差); 短句 (居中后顶边已低于图标) 位置不变。
+// 调用点 = 句子文字 / 新股行变化时 (onRunning 同步块), 均在 LVGL 线程。
+void AppHome::_layoutHeroSentence()
+{
+    if (!_hero_sent_en || !_hero_sent_cn) return;
+    lv_obj_t* sbox = lv_obj_get_parent(_hero_sent_en);
+    lv_obj_update_layout(_hero_sent_en);   // 新文字/字号的行高先算出来
+    int h  = lv_obj_get_height(_hero_sent_en);
+    int cn = lv_obj_get_height(_hero_sent_cn);
+    if (cn > 0) h += 6 + cn;               // sbox pad_row
+    constexpr int kBoxH = 150;
+    const int pad = (kBoxH - h) / 2;       // 居中偏移 (内容高于盒时为负)
+    const int top = 246 + pad;             // 居中后的内容顶边 (hero 坐标)
+    const int minTop = 222 + wx_icon::kSize / 2 + 8;   // 图标行底 + 8 (= 常见短句居中顶边 258)
+    int maxBottom = 506;                   // 分隔线 (512) 上留 6
+    if (_ipo_lbl && !lv_obj_has_flag(_ipo_lbl, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_update_layout(_ipo_lbl);
+        lv_area_t ipo, hero;
+        lv_obj_get_coords(_ipo_lbl, &ipo);
+        lv_obj_get_coords(lv_obj_get_parent(sbox), &hero);
+        // 新股块 1.25x、底边 pivot: 视觉顶 = 底边 - 1.25 × 名义高 (转 hero 坐标)
+        maxBottom = ipo.y2 + 1 - lv_obj_get_height(_ipo_lbl) * 5 / 4 - hero.y1 - 6;
+    }
+    const bool moved = top < minTop && minTop + h <= maxBottom;
+    lv_obj_set_pos(sbox, 24, (moved ? minTop : top) - pad);
+    mclog::tagInfo(_tag, "[dbg] sent h={} top={} (centered {} limit {})", h,
+                   moved ? minTop : top, top, maxBottom);
 }
 
 void AppHome::_carouselNext(lv_obj_t* card)
@@ -1408,6 +1474,7 @@ void AppHome::onClose()
     _status_lunar = nullptr;
     _status_wtemp = nullptr;
     _status_wcond = nullptr;
+    _status_wicon = nullptr;
     _status_wifi  = nullptr;
     _status_tools = nullptr;
     _status_email = nullptr;

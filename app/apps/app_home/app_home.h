@@ -93,6 +93,7 @@ private:
     lv_obj_t* _status_lunar   = nullptr;  // 农历 line under the date
     lv_obj_t* _status_wtemp   = nullptr;  // weather temperature (latin font, has °)
     lv_obj_t* _status_wcond   = nullptr;  // weather condition (zh font)
+    lv_obj_t* _status_wicon   = nullptr;  // weather condition icon (A8 蒙版, 主题色)
     lv_obj_t* _hero_sent_en   = nullptr;  // 每日一句英文 (hero 天气下方, 2026-10-30)
     lv_obj_t* _hero_sent_cn   = nullptr;  // 每日一句中文
     lv_obj_t* _status_wifi    = nullptr;
@@ -114,6 +115,7 @@ private:
     // worker thread only writes these strings; onRunning copies them to labels.
     std::string _weather_temp;
     std::string _weather_cond;
+    int         _weather_icon = -1;   // wx_icon::Id; -1 = 尚无数据 (图标隐藏)
     std::mutex  _weather_mutex;
     void _fetch_weather();
 
@@ -172,6 +174,7 @@ private:
     void _applyCarousel();                // 当前轮播条目 → 卡片标签 (LVGL 线程)
     void _openNewsDialog();               // 新闻卡长按: 当前条目详情弹窗 (car-dash 同款)
     void _sentenceNext();                 // hero 每日一句: offset+1 轻量重拉 (长按)
+    void _layoutHeroSentence();           // hero 每日一句落位: 长句下移避让天气图标 (放得下才移)
     void _updateOpiWidgets();  // 把 _opi 刷进右缘 OPi 卡; 调用方需已持有 _dash_mutex
 
     // Weather detail popup (tap the status-bar weather). _fetch_weather()
