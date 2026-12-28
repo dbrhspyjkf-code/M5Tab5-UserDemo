@@ -29,8 +29,6 @@ idf_component_register(SRCS "app_main.cpp" ${APP_LAYER_SRCS} ${MY_HAL_SRCS}
                         esp_timer
                         esp_event
                         power_monitor_ina226
-                        sensor_bmi270
-                        sensor_icm20602
                         imlib
                         esp_video
                         keypad_scanner_tca8418

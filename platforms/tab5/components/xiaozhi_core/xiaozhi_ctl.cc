@@ -10,6 +10,7 @@
 #include <freertos/semphr.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <esp_heap_caps.h>
 #include <atomic>
 #include <vector>
 #include <algorithm>
@@ -17,6 +18,8 @@
 
 static const char* TAG = "xiaozhi_ctl";
 static TaskHandle_t s_task = nullptr;
+static StackType_t* s_task_stack = nullptr;
+static StaticTask_t s_task_tcb;
 
 // Set true once app.Initialize() has returned, i.e. the event group + audio
 // service exist. Scheduling work (suspend/resume) before this would crash.
@@ -67,7 +70,24 @@ extern "C" void xiaozhi_start_task(void)
     if (s_task != nullptr) return;
     ESP_LOGI(TAG, "starting xiaozhi task");
     // 32 KB stack: TLS/websocket + LVGL UI setup + esp_srmodel_init (SPIFFS mount).
-    xTaskCreate(xiaozhi_task_fn, "xiaozhi", 32768, nullptr, 5, &s_task);
+    // 栈放 PSRAM (xTaskCreateStatic): xTaskCreate 的栈恒走 MALLOC_CAP_INTERNAL,
+    // 这 32KB 常驻块是 app 自有代码里最大的内部 RAM 单笔占用 (2026-12-28 内部
+    // RAM 优化; opus_codec 任务同款先例)。PSRAM 分配失败再回落内部栈。
+    constexpr uint32_t kStack = 32768;
+    s_task_stack = (StackType_t*)heap_caps_malloc(kStack, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_task_stack) {
+        s_task = xTaskCreateStatic(xiaozhi_task_fn, "xiaozhi", kStack, nullptr, 5, s_task_stack, &s_task_tcb);
+        if (!s_task) {
+            heap_caps_free(s_task_stack);
+            s_task_stack = nullptr;
+        }
+    }
+    if (!s_task && xTaskCreate(xiaozhi_task_fn, "xiaozhi", kStack, nullptr, 5, &s_task) != pdPASS) {
+        // 静默失败 = 唤醒/语音全死且无日志, 必须留痕
+        s_task = nullptr;
+        ESP_LOGE(TAG, "FAILED to create xiaozhi task");
+    }
+    ESP_LOGI(TAG, "xiaozhi task stack in %s", s_task_stack ? "PSRAM" : "internal RAM");
 }
 
 extern "C" void xiaozhi_suspend(void)

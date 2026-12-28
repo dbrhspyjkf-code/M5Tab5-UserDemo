@@ -1,6 +1,7 @@
 #include "app_settings.h"
 #include "../app_voice_input/app_voice_input.h"
 #include "../utils/psram_json.h"
+#include "../utils/psram_static.h"
 #include "../utils/theme/theme.h"
 #include "../utils/assets/assets_partition.h"
 #ifndef PLATFORM_BUILD_DESKTOP
@@ -136,7 +137,8 @@ static lv_obj_t* tool_accent_line(lv_obj_t* parent, uint32_t color, int x, int y
 static lv_obj_t* tool_accent_arc(lv_obj_t* parent, uint32_t color, int cx, int cy,
                                  int radius, float a0_deg, float a1_deg, int width)
 {
-    static lv_point_precise_t pool[16][33];
+    struct ArcPool { lv_point_precise_t v[16][33]; };   // 4.2KB 搬 PSRAM (2026-12-28)
+    auto& pool = psram_static<ArcPool>().v;
     static int used = 0;
     lv_point_precise_t* pts = pool[used];
     used = (used + 1) % 16;

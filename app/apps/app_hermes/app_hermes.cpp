@@ -14,6 +14,7 @@
 #include "hermes_crypto.h"
 #include "hermes_ws.h"
 #include "../utils/psram_json.h"
+#include "../utils/psram_static.h"
 #include "../utils/rgb565_fetch.h"
 #include <hal/hal.h>
 #include <mooncake_log.h>
@@ -1382,7 +1383,9 @@ void AppHermes::_spkWorker(std::shared_ptr<Shared> sess)
             // 计时器到点双响 (880Hz 120ms × 2, 串行于 TTS 通道)
             constexpr int sr = 24000;
             constexpr int n = 2400;  // 100ms
-            static int16_t beep_buf[n];
+            // 4.8KB 暂存搬 PSRAM (原函数静态 .bss 占内部 RAM, 2026-12-28)
+            struct HermesBeepBuf { int16_t v[2400]; };
+            auto& beep_buf = psram_static<HermesBeepBuf>().v;
             for (int b = 0; b < 2 && !sess->stop.load(); ++b) {
                 for (int i = 0; i < n; ++i) {
                     float env = 1.0f;

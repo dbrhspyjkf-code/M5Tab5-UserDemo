@@ -36,8 +36,6 @@ public:
     void lvglUnlock() override;
 
     void updatePowerMonitorData() override;
-    void updateImuData() override;
-    void clearImuIrq() override;
 
     void clearRtcIrq() override;
     void setRtcTime(tm time) override;
@@ -54,7 +52,6 @@ public:
     bool getExt5vEnable() override;
     void powerOff() override;
     void sleepAndTouchWakeup() override;
-    void sleepAndShakeWakeup() override;
     void sleepAndRtcWakeup() override;
 
     void startCameraCapture(lv_obj_t* imgCanvas) override;
@@ -126,9 +123,7 @@ public:
 private:
     void set_gpio_output_capability();
     void hid_init();
-    void rs485_init();
     bool wifi_init();
-    void imu_init();
     void update_system_time();
 
     uint8_t _current_lcd_brightness = 100;

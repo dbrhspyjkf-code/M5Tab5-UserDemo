@@ -4,6 +4,7 @@
 #include <hal/hal.h>
 #include <nlohmann/json.hpp>
 #include "../utils/psram_json.h"
+#include "../utils/psram_static.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -1888,7 +1889,11 @@ struct YtResampler {
         if (oc > 0) xiaozhi_codec_write(out, oc);
     }
 };
-YtResampler s_yt_rs;
+// 重采样器与流暂存原为静态 .bss (共 ~14KB), 终身占内部 RAM; 整块搬 PSRAM
+// (2026-12-28 内部 RAM 优化, 见 utils/psram_static.h)。无 DMA/ISR 访问。
+struct YtDrainBuf { int16_t v[2048]; };
+struct YtInBuf    { uint8_t v[4096]; };
+static YtResampler& yt_rs() { return psram_static<YtResampler>(); }
 
 void yt_ring_drain()
 {
@@ -1898,7 +1903,7 @@ void yt_ring_drain()
         s_yt_armed = true;
     }
     if (yt_ring_used() == 0) return;
-    static int16_t chunk[2048];
+    auto& chunk = psram_static<YtDrainBuf>().v;
     while (yt_ring_used() >= (int)sizeof(chunk)) {
         int contig = kYtRingSize - s_yt_tail;
         if (contig > (int)sizeof(chunk)) contig = sizeof(chunk);
@@ -1908,7 +1913,7 @@ void yt_ring_drain()
             memcpy((uint8_t*)chunk + contig, s_yt_ring, sizeof(chunk) - contig);
             s_yt_tail = sizeof(chunk) - contig;
         }
-        s_yt_rs.process(chunk, sizeof(chunk) / sizeof(chunk[0]), false);
+        yt_rs().process(chunk, sizeof(chunk) / sizeof(chunk[0]), false);
     }
 }
 
@@ -1973,7 +1978,7 @@ void AppYt::_startTask()
         std::string base = "http://" + hal->getConfig("svc_host", "192.168.1.200") + ":8766";
         esp_http_client_handle_t http = nullptr;
         int cur = -2;
-        static uint8_t inbuf[4096];
+        auto& inbuf = psram_static<YtInBuf>().v;
         uint8_t odd_carry = 0;
         bool have_odd = false;
         int stall = 0;
@@ -2063,8 +2068,8 @@ void AppYt::_startTask()
                     finish(3, -4, "ring alloc");
                     continue;
                 }
-                s_yt_rs.prev = 0;
-                s_yt_rs.phase = 0;
+                yt_rs().prev = 0;
+                yt_rs().phase = 0;
                 yt_feed_pcm(inbuf, first, odd_carry, have_odd);
                 _pcm_bytes.fetch_add(first);
                 mclog::tagInfo(TAG, "pcm up: sc={} first={}B", sc, first);

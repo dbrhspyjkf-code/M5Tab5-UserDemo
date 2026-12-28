@@ -174,16 +174,10 @@ void HalEsp32::init()
     setChargeEnable(true);
     // setChargeEnable(false);
 
-    mclog::tagInfo(_tag, "i2c scan");
-    bsp_i2c_scan();
-
     // bsp_codec_init() uses legacy I2C API incompatible with BSP new driver; skip for HA panel
     // mclog::tagInfo(_tag, "codec init");
     // delay(200);
     // bsp_codec_init();
-
-    mclog::tagInfo(_tag, "imu init");
-    imu_init();
 
     mclog::tagInfo(_tag, "ina226 init");
     ina226.begin(i2c_bus_handle, 0x41);
@@ -231,9 +225,6 @@ void HalEsp32::init()
     bsp_usb_host_start(BSP_USB_HOST_POWER_MODE_USB_DEV, true);
     mclog::tagInfo(_tag, "hid init");
     hid_init();
-
-    mclog::tagInfo(_tag, "rs485 init");
-    rs485_init();
 
     mclog::tagInfo(_tag, "set gpio output capability");
     set_gpio_output_capability();

@@ -173,7 +173,6 @@ void HalEsp32::sleepAndRtcWakeup()
     mclog::tagInfo(_tag, "start sleep and rtc wakeup");
 
     clearRtcIrq();
-    clearImuIrq();
 
     delay(200);
 
