@@ -19,20 +19,6 @@
 #include "esp_lvgl_port_priv.h"
 #include "lvgl.h"
 
-/* Tab5 (ESP32-P4) 本地补丁: LVGL 任务栈改放 PSRAM。
- * xTaskCreate 的栈恒走 MALLOC_CAP_INTERNAL —— 32KB 栈是内部 RAM (共 435KB,
- * 本工程反复 OOM 的瓶颈) 里仅次于 xiaozhi 主任务的单笔常驻占用。栈深不变
- * (主页 transform_scale 的 SW 变换调用栈很深, 曾实测 7168 溢出), 只挪位置。
- * 栈 < 16KB 或 PSRAM 分配失败时保持上游行为 (内部栈)。 */
-#if !defined(CONFIG_IDF_TARGET_LINUX) && defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && \
-    defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
-#define LVGL_PORT_TASK_STACK_IN_PSRAM 1
-#include <inttypes.h>
-#include "esp_heap_caps.h"
-#else
-#define LVGL_PORT_TASK_STACK_IN_PSRAM 0
-#endif
-
 static const char *TAG = "LVGL";
 
 #define ESP_LVGL_PORT_TASK_MUX_DELAY_MS 10000
@@ -57,10 +43,6 @@ typedef struct lvgl_port_ctx_s {
  * Local variables
  *******************************************************************************/
 static lvgl_port_ctx_t lvgl_port_ctx;
-#if LVGL_PORT_TASK_STACK_IN_PSRAM
-static StackType_t *lvgl_port_task_stack = NULL;
-static StaticTask_t lvgl_port_task_buffer;
-#endif
 
 /*******************************************************************************
  * Function definitions
@@ -72,34 +54,6 @@ static void lvgl_port_task_deinit(void);
 /*******************************************************************************
  * Public API functions
  *******************************************************************************/
-
-static BaseType_t lvgl_port_task_create(const char *name, uint32_t stack, void *arg, UBaseType_t prio,
-                                        TaskHandle_t *out, BaseType_t core)
-{
-#if LVGL_PORT_TASK_STACK_IN_PSRAM
-    /* ESP-IDF 的 StackType_t 是 uint8_t: 深度单位 = 字节 */
-    if (stack >= 16384) {
-        lvgl_port_task_stack = (StackType_t *)heap_caps_malloc(stack, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (lvgl_port_task_stack) {
-            *out = (core < 0) ? xTaskCreateStatic(lvgl_port_task, name, stack, arg, prio, lvgl_port_task_stack,
-                                                  &lvgl_port_task_buffer)
-                              : xTaskCreateStaticPinnedToCore(lvgl_port_task, name, stack, arg, prio,
-                                                              lvgl_port_task_stack, &lvgl_port_task_buffer, core);
-            if (*out != NULL) {
-                ESP_LOGI(TAG, "LVGL task stack in PSRAM (%" PRIu32 " bytes)", stack);
-                return pdPASS;
-            }
-            heap_caps_free(lvgl_port_task_stack);
-            lvgl_port_task_stack = NULL;
-        }
-        ESP_LOGW(TAG, "PSRAM stack alloc failed, fall back to internal stack");
-    }
-#endif
-    if (core < 0) {
-        return xTaskCreate(lvgl_port_task, name, stack, arg, prio, out);
-    }
-    return xTaskCreatePinnedToCore(lvgl_port_task, name, stack, arg, prio, out, core);
-}
 
 esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg)
 {
@@ -130,8 +84,14 @@ esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg)
     lvgl_port_ctx.lvgl_events = xEventGroupCreate();
     ESP_GOTO_ON_FALSE(lvgl_port_ctx.lvgl_events, ESP_ERR_NO_MEM, err, TAG, "Create LVGL Event Group fail!");
 
-    BaseType_t res = lvgl_port_task_create("taskLVGL", cfg->task_stack, xTaskGetCurrentTaskHandle(),
-                                           cfg->task_priority, &lvgl_port_ctx.lvgl_task, cfg->task_affinity);
+    BaseType_t res;
+    if (cfg->task_affinity < 0) {
+        res = xTaskCreate(lvgl_port_task, "taskLVGL", cfg->task_stack, xTaskGetCurrentTaskHandle(), cfg->task_priority,
+                          &lvgl_port_ctx.lvgl_task);
+    } else {
+        res = xTaskCreatePinnedToCore(lvgl_port_task, "taskLVGL", cfg->task_stack, xTaskGetCurrentTaskHandle(),
+                                      cfg->task_priority, &lvgl_port_ctx.lvgl_task, cfg->task_affinity);
+    }
     ESP_GOTO_ON_FALSE(res == pdPASS, ESP_FAIL, err, TAG, "Create LVGL task fail!");
 
     // Wait until taskLVGL starts
@@ -324,13 +284,6 @@ static void lvgl_port_task(void *arg)
 
 static void lvgl_port_task_deinit(void)
 {
-#if LVGL_PORT_TASK_STACK_IN_PSRAM
-    /* 静态任务自删后无人释放栈; 调用方已先 lvgl_port_stop() 等任务退出 */
-    if (lvgl_port_task_stack) {
-        heap_caps_free(lvgl_port_task_stack);
-        lvgl_port_task_stack = NULL;
-    }
-#endif
     if (lvgl_port_ctx.timer_mux) {
         vSemaphoreDelete(lvgl_port_ctx.timer_mux);
     }

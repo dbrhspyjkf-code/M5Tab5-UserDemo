@@ -14,9 +14,11 @@
  * 同一 T 全程序只有一份 —— 两个调用点想要各自独立的缓冲就用两个类型。
  *
  * 分配落 PSRAM; PSRAM 也失败时回落普通堆 (与原静态变量等价, 只是更难发生)。
- * 只适用于无 DMA / ISR 访问、可零初始化的缓冲: 数据面全走 PSRAM 栈的
- * tryRunDetached worker 与 opus 任务已长期验证 PSRAM 可做通用暂存
- * (含 worker 内的 NVS 写入)。
+ * 只适用于无 DMA / ISR 访问、可零初始化的缓冲: 数据面走 PSRAM 栈的
+ * tryRunDetached worker 与 opus 任务已长期验证 PSRAM 可做通用暂存。
+ * (缓冲放 PSRAM 与「任务栈」放 PSRAM 是两回事: 栈在 PSRAM 的任务不能调用
+ * 任何 flash API —— IDF 关 cache 前断言调用者 SP 必须在内部 RAM, 见
+ * cache_utils.c 的 esp_task_stack_is_sane_cache_disabled。)
  *
  * 桌面/web 构建回退普通静态 (冻结端不引入 heap_caps 依赖)。
  */
