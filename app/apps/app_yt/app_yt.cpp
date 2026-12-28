@@ -25,6 +25,7 @@
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "../utils/wifi_ps_hold.h"
 #endif
 
 static const char* TAG = "yt";
@@ -1944,7 +1945,8 @@ void yt_teardown(esp_http_client_handle_t& http)
     }
     s_yt_head = s_yt_tail = 0;
     s_yt_armed = false;
-    // 2026-12-28: 不再「恢复省电」——WiFi 不省电已是全设备常态 (hal_wifi 连上即设)
+    // 2026-12-28: 这里不再手动「恢复省电」——播放走 wifi_ps::touch(), 最后一次 touch 之后
+    // 3 秒没人再用无线, 由 wifi_ps_hold 自动恢复 (见 utils/wifi_ps_hold.h)。
 }
 
 }  // namespace
@@ -2010,8 +2012,9 @@ void AppYt::_startTask()
                 }
                 last_attempt_ms = yt_mono_ms();
 
-                // 播放期关 WiFi 省电 (radio 实锤: 省电 → PCM 供不上卡顿)
-                esp_wifi_set_ps(WIFI_PS_NONE);
+                // 播放期关 WiFi 省电 (radio 实锤: 省电 → PCM 供不上卡顿)。读流循环里每圈
+                // touch, 停流 3s 后自动恢复省电
+                wifi_ps::touch();
                 char url[192];
                 const int t0 = _pos_base_s.load();
                 if (t0 > 0)
@@ -2065,6 +2068,7 @@ void AppYt::_startTask()
                 continue;
             }
 
+            wifi_ps::touch();   // 流在用: 保持不省电 (断流时 read 1s 超时一圈, 仍 < 3s)
             int n = esp_http_client_read(http, (char*)inbuf, sizeof(inbuf));
             if (n == 0) {                        // 服务端关流 = 播完 (或被新会话踢)
                 s_yt_armed = true;

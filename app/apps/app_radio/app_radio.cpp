@@ -43,6 +43,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "../utils/assets/assets_partition.h"
+#include "../utils/wifi_ps_hold.h"
 
 static const lv_font_t* zh_font_lg()
 {
@@ -400,8 +401,9 @@ void teardown_stream(esp_http_client_handle_t& http)
     }
     s_head = s_tail = 0;
     s_armed = false;
-    // 2026-12-28: 不再在这里「恢复省电」——WiFi 不省电已是全设备常态 (hal_wifi 连上即设
-    // WIFI_PS_NONE), 恢复成 MAX_MODEM 会把图库等其它下载拖到 20KB/s。
+    // 2026-12-28: 这里不再手动「恢复省电」——播放/取图都走 wifi_ps::touch(), 最后一次 touch
+    // 之后 3 秒没人再用无线, 由 wifi_ps_hold 自动恢复省电 (省电常开会把别的下载拖慢,
+    // 省电常关又会在设备空闲约 60s 后被路由器 deauth 踢下线)。
 }
 
 // ①ICY 正在播放歌名: relay 对上游另开 Icy-MetaData 连接收割 StreamTitle,
@@ -466,6 +468,7 @@ static bool fetch_levels_stream(int station, TaskCtx& ctx)
             static char inbuf_lv[64];
             while (!ctx.closing->load() && ctx.ext_on->load() &&
                    ctx.want->load() == station) {
+                wifi_ps::touch();   // 流在用: 保持不省电 (已关时只一次原子读)
                 int n = esp_http_client_read(h, inbuf_lv, sizeof(inbuf_lv));
                 if (n == 0) break;          // 服务端关闭
                 if (n < 0) {
@@ -564,11 +567,11 @@ void radio_task_fn(TaskCtx ctx)
             if (want < 0 && ctx.state->load() != 0)
                 ctx.state->store(0);
             if (want >= 0) {
-                esp_wifi_set_ps(WIFI_PS_NONE);
+                wifi_ps::touch();   // 电平流在用: 关省电 (闲 3s 自动恢复)
                 if (!fetch_levels_stream(want, ctx))
                     vTaskDelay(pdMS_TO_TICKS(2000));   // 连不上: 退避再试
             } else {
-                // 外部停止: 不恢复省电 (全设备常态 WIFI_PS_NONE, 见 hal_wifi)
+                // 外部停止: 不用管省电, 停流 3s 后 wifi_ps_hold 自动恢复
                 ctx.lvl_b->store(0); ctx.lvl_m->store(0); ctx.lvl_t->store(0);
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
@@ -609,8 +612,9 @@ void radio_task_fn(TaskCtx ctx)
             }
 
             // 播放期关 WiFi 省电: 省电模式的收发突发化 → 流式 PCM 供不上 →
-            // 卡顿(2026-10-26 实测"声音卡"; 之前的崩溃是 bsp 空指针, 与此无关)
-            esp_wifi_set_ps(WIFI_PS_NONE);
+            // 卡顿(2026-10-26 实测"声音卡"; 之前的崩溃是 bsp 空指针, 与此无关)。
+            // 读流循环里每圈 touch, 停流 3s 后自动恢复省电 (见 utils/wifi_ps_hold.h)
+            wifi_ps::touch();
             ctx.state->store(1);
 
             StationDyn stn;
@@ -659,6 +663,7 @@ void radio_task_fn(TaskCtx ctx)
 
         if (!http) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
 
+        wifi_ps::touch();   // 流在用: 保持不省电 (断流时 read 1s 超时一圈, 仍 < 3s)
         int n = esp_http_client_read(http, (char*)inbuf, sizeof(inbuf));
         if (n == 0) {                    // 服务端关闭
             mark_fail(cur, "stream ended");

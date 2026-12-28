@@ -8,6 +8,7 @@
 #include <esp_http_client.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "wifi_ps_hold.h"
 #endif
 
 extern "C" int web_jpeg_to_rgb565(const uint8_t* jpg, int jpg_len, uint16_t* out, int out_bytes);
@@ -65,6 +66,8 @@ bool download(const std::string& url, void* buf)
     memcpy(dst, resp.body.data(), bytes);
     return true;
 #else
+    // 取图期间关 WiFi 省电 (省电下入站被信标节拍卡住, 慢 2~3 倍); 停下来 3s 自动恢复
+    wifi_ps::touch();
     esp_http_client_config_t cfg = {};
     cfg.url = url.c_str();
     cfg.timeout_ms = 15000;
@@ -148,6 +151,7 @@ int jpg_out(JDEC* jd, void* bitmap, JRECT* rect)
 uint8_t* http_fetch_all(const std::string& url, int cap, int& len)
 {
     len = 0;
+    wifi_ps::touch();   // 取图期间关 WiFi 省电, 同 download()
     esp_http_client_config_t cfg = {};
     cfg.url = url.c_str();
     cfg.timeout_ms = 15000;
