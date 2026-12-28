@@ -266,6 +266,8 @@ void AppIdleScreen::_dim()
 {
     _pre_dim_brt = GetHAL()->getDisplayBrightness();
     _dimmed = true;
+    // 熄屏期间主页不可见, 暂停主页仪表盘轮询 (2026-12-28)
+    if (_home) _home->setPollHold(AppHome::kHoldDim, true);
     // 2026-10-28 真机实测: 背光驱动在低占空比段有视觉下限, 5%(gamma 后
     // ~1.1% duty)依旧亮 — 闲置降亮直接熄屏(duty 0), 触摸恢复原亮度
     GetHAL()->setDisplayBrightness(0);
@@ -275,12 +277,15 @@ void AppIdleScreen::_undim()
 {
     if (!_dimmed) return;
     _dimmed = false;
+    if (_home) _home->setPollHold(AppHome::kHoldDim, false);
     GetHAL()->setDisplayBrightness(_pre_dim_brt);
 }
 
 void AppIdleScreen::_show()
 {
     if (_overlay) return;
+    // 屏保盖着主页期间暂停主页仪表盘轮询 (2026-12-28); 屏保自己的提醒/天气照常
+    if (_home) _home->setPollHold(AppHome::kHoldScreensaver, true);
 
     _clock_mode = false;
 
@@ -651,6 +656,7 @@ void AppIdleScreen::_buildClockContent()
 void AppIdleScreen::_hide()
 {
     if (!_overlay) return;
+    if (_home) _home->setPollHold(AppHome::kHoldScreensaver, false);
     lv_obj_delete(_overlay);
     _overlay = _group = _time_lbl = _date_lbl = _weather_lbl = nullptr;
     _photo_img = nullptr;
