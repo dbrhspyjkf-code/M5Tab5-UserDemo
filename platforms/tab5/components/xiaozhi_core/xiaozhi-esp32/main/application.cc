@@ -499,11 +499,11 @@ void Application::InitializeProtocol() {
 
     protocol_->OnConnected([this]() {
         // 本回调跑在协议任务里 (MQTT = mqtt_task, 栈只有 4KB)。DismissAlert → SetEmotion →
-        // lv_image_set_src 会轮询 LVGL 解码器, 而 TJpgD 的 info 回调一进函数就在栈上开
-        // 4KB 工作区 (表情图是 JPEG 数组, 轮到它才返回) —— 在这里直接调, 空闲状态下连上
-        // 即栈溢出重启 (2026-12-28 真机实锤: WiFi 断线后 MQTT 重连, Stack protection
-        // fault in mqtt_task; 开机首次连接时状态还不是 Idle 所以没事)。
-        // 与本函数其它回调一致, 挪到小智主任务 (32KB 栈) 执行。
+        // lv_image_set_src 会轮询 LVGL 解码器, 而 TJpgD 的 info 回调排在链表最前、任何
+        // 图片都会先进它一趟, 它一进函数就在栈上开 4KB 工作区 (哪怕随即返回不是 JPEG)
+        // —— 在这里直接调, 空闲状态下连上即栈溢出重启 (2026-12-28 真机实锤: WiFi 断线后
+        // MQTT 重连, Stack protection fault in mqtt_task; 开机首次连接时状态还不是 Idle
+        // 所以没事)。与本函数其它回调一致, 挪到小智主任务 (32KB 栈) 执行。
         Schedule([this]() { DismissAlert(); });
     });
 
