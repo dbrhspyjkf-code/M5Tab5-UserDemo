@@ -250,6 +250,19 @@ static void sta_event_handler(void* arg, esp_event_base_t event_base,
         s_wifi_connected = true;
         s_wifi_initialized = true;
         if (s_wifi_event_group) xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+        // 连上即关 WiFi 省电 (2026-12-28)。Tab5 由 USB 常供电, 省电只有坏处: 真机实测链路
+        // 坏时段下载吞吐 15~35KB/s, 关掉后约翻倍。收音机/油管播放期关省电只是局部补丁,
+        // 这里改成全设备常态; 它们播放结束后的「恢复省电」同步取消。
+        // 注意它治不好链路时好时坏: 傍晚坏时段 (往返 200~600ms, 可持续一小时以上) 读回
+        // ps=0 照样慢 —— 那是本机 2.4G 无线环境的问题, 根因未钉死 (OrangePi 是有线, 无关);
+        // 应对靠少传字节 (图库走 JPEG) + 并发下载。
+        // 延后 200ms 再设: 不在事件回调里做 hosted RPC。
+        if (GetHAL() && !GetHAL()->tryRunDetached([] {
+                vTaskDelay(pdMS_TO_TICKS(200));
+                esp_wifi_set_ps(WIFI_PS_NONE);
+            }, 8192)) {
+            ESP_LOGW(TAG, "set_ps(WIFI_PS_NONE) worker spawn failed");
+        }
     }
 }
 

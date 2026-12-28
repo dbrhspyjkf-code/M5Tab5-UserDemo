@@ -1944,7 +1944,7 @@ void yt_teardown(esp_http_client_handle_t& http)
     }
     s_yt_head = s_yt_tail = 0;
     s_yt_armed = false;
-    esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+    // 2026-12-28: 不再「恢复省电」——WiFi 不省电已是全设备常态 (hal_wifi 连上即设)
 }
 
 }  // namespace

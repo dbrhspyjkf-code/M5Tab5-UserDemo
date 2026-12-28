@@ -400,7 +400,8 @@ void teardown_stream(esp_http_client_handle_t& http)
     }
     s_head = s_tail = 0;
     s_armed = false;
-    esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
+    // 2026-12-28: 不再在这里「恢复省电」——WiFi 不省电已是全设备常态 (hal_wifi 连上即设
+    // WIFI_PS_NONE), 恢复成 MAX_MODEM 会把图库等其它下载拖到 20KB/s。
 }
 
 // ①ICY 正在播放歌名: relay 对上游另开 Icy-MetaData 连接收割 StreamTitle,
@@ -567,7 +568,7 @@ void radio_task_fn(TaskCtx ctx)
                 if (!fetch_levels_stream(want, ctx))
                     vTaskDelay(pdMS_TO_TICKS(2000));   // 连不上: 退避再试
             } else {
-                esp_wifi_set_ps(WIFI_PS_MAX_MODEM);   // 外部停止: 恢复省电
+                // 外部停止: 不恢复省电 (全设备常态 WIFI_PS_NONE, 见 hal_wifi)
                 ctx.lvl_b->store(0); ctx.lvl_m->store(0); ctx.lvl_t->store(0);
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
