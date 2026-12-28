@@ -18,6 +18,7 @@
 #include <lvgl.h>
 #include <cbin_font.h>
 #if !defined(PLATFORM_BUILD_DESKTOP)
+#include <esp_log.h>
 #include "assets/assets_partition.h"
 #endif
 
@@ -31,6 +32,8 @@ inline lv_font_t* zh30()
 #else
     static lv_font_t* f = []() -> lv_font_t* {
         const uint8_t* p = assets_part::find("font_zh_30");
+        if (!p)   // 只刷 app 没刷 res: 串口直接给出原因, 免得对着满屏方框猜
+            ESP_LOGW("cbin_fonts", "res partition has no font_zh_30 (assets.img not flashed?) -> fallback font, CJK will not render");
         return p ? cbin_font_create(const_cast<uint8_t*>(p)) : nullptr;
     }();
     // 资产缺失 (res 未刷): 回落默认字体, 恒非空 —— 调用方有直接解引用的写法

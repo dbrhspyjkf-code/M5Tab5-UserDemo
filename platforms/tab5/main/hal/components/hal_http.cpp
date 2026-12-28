@@ -121,6 +121,8 @@ struct KaSlot {
     esp_http_client_handle_t client = nullptr;
     std::string             origin;
     std::vector<std::string> header_keys;   // 句柄上现存的请求头
+    bool                    warm = false;   // 本句柄上有过一次成功: 之后失败才算连接过期
+    uint32_t                served = 0;     // 串口验证用 (第 2 次成功打一条 reused 日志)
 };
 static KaSlot    s_ka[kKaSlots];
 static int       s_ka_victim = 0;
@@ -146,8 +148,12 @@ static std::string _origin_of(const std::string& url)
 
 static esp_http_client_handle_t _ka_open(const std::string& origin)
 {
+    // ⚠️ url 指针必须活到 init 返回。曾写成 (origin + "/").c_str(): 临时量本行
+    // 即析构, init 读到悬垂串 → 每个 GET 都报 "HTTP_CLIENT: invalid host" 后
+    // 回落一次性连接, 复用从未生效 (2026-12-28 真机串口实锤)。
+    const std::string init_url = origin + "/";   // init 只用 scheme/host/port
     esp_http_client_config_t config = {};
-    config.url               = (origin + "/").c_str();   // init 只用 scheme/host/port
+    config.url               = init_url.c_str();
     config.method            = HTTP_METHOD_GET;
     config.event_handler     = _ka_event_handler;
     config.timeout_ms        = 10000;                    // 每次请求按 URL 重设
@@ -165,6 +171,8 @@ static void _ka_close(KaSlot& s)
     s.client = nullptr;
     s.origin.clear();
     s.header_keys.clear();
+    s.warm   = false;
+    s.served = 0;
 }
 
 // 取得 (或新建) origin 的复用槽。返回时已持有 s_ka_mtx, 调用方负责 unlock;
@@ -193,6 +201,7 @@ static KaSlot* _ka_acquire(const std::string& origin)
         return nullptr;
     }
     slot->origin = origin;
+    mclog::tagInfo(_tag, "keep-alive GET slot -> {}", origin);
     return slot;
 }
 
@@ -204,6 +213,7 @@ static bool _ka_get(KaSlot& s, const std::string& url,
             s.origin      = _origin_of(url);
             s.client      = _ka_open(s.origin);
             if (!s.client) return false;
+            mclog::tagInfo(_tag, "keep-alive GET slot -> {}", s.origin);
         }
         // 复用句柄: 先清上一请求的自定义头, 再设本次的
         for (auto& k : s.header_keys) esp_http_client_delete_header(s.client, k.c_str());
@@ -217,9 +227,19 @@ static bool _ka_get(KaSlot& s, const std::string& url,
         esp_http_client_set_timeout_ms(s.client, timeout_ms);
 
         esp_err_t err = _net_perform(s.client);
-        if (err == ESP_OK) return true;
-        // 空闲连接已被服务端关掉等传输错误: 清掉重建重试一次
-        mclog::tagWarn(_tag, "keep-alive GET {} failed: {} (attempt {})", url, esp_err_to_name(err), attempt);
+        if (err == ESP_OK) {
+            s.warm = true;
+            if (++s.served == 2) mclog::tagInfo(_tag, "keep-alive GET reused: {}", s.origin);
+            return true;
+        }
+        // 只「热连接」失败才重建重试一次 (空闲连接已被服务端关掉等)。新句柄首发
+        // 就败 = 通路问题, 不重试: 失败语义与一次性连接一致, 离线时不多等一个超时。
+        if (!s.warm) {
+            mclog::tagWarn(_tag, "GET {} failed: {}", url, esp_err_to_name(err));
+            _ka_close(s);
+            return false;
+        }
+        mclog::tagWarn(_tag, "keep-alive GET {} failed: {} (stale connection, retrying)", url, esp_err_to_name(err));
         _ka_close(s);
     }
     return false;
