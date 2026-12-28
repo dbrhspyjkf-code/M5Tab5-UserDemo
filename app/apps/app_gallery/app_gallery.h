@@ -9,6 +9,13 @@
  * 窗口优先 + 上下 2 行预取按需下载，SDIO 友好且不限照片总数）→ 点卡片全屏查看
  * （/gallery/photo.rgb565，1280×720 contain 完整显示，5 槽缓存当前±2 + 翻页方向预取）。
  *
+ * 取图格式 (2026-12-28): 设备端缩略图/全屏图都先走服务端同路径的 JPEG 端点
+ * (/gallery/thumb.jpg、/gallery/photo.jpg, 体积约 RGB565 的 1/6、1/18) + TJpgD 软件解码,
+ * 端点缺失/解码失败回落 .rgb565; 桌面/web 仍只用 RGB565。设备 WiFi 链路 (esp_hosted)
+ * 时好时坏 (好的时候往返几毫秒, 傍晚坏时段 150~600ms 且可持续一小时以上), 一次请求光
+ * 握手 + 应答就要等 2 个以上往返 → 缩略图由 THUMB_PARALLEL 个 worker 并发下载 (串行时
+ * 坏时段一屏 16 张要一分钟)。
+ *
  * 全屏页: 左上角半透明黑小牌显示拍摄时间 + 拍摄地点（对齐 oneapp，缺项不显）；
  * 右上角「返回」+「N / M」药丸；左右滑动 / 点左右边缘翻页（循环），点中间统一显隐
  * 左上小牌与右上按钮；关全屏自动把网格滚到当前查看的照片行。
@@ -149,7 +156,7 @@ private:
     std::vector<uint32_t> _thumb_retry_ms;
     std::deque<std::pair<int, void*>> _thumb_q;
     std::vector<int> _thumb_fail_q;
-    std::atomic<bool> _thumb_running{false};
+    std::atomic<int> _thumb_running{0};    // 在跑的缩略图 worker 数 (上限 THUMB_PARALLEL)
     std::deque<std::pair<int, void*>> _full_q;
     int _full_failed = -1;
     std::atomic<bool> _full_in_flight{false};

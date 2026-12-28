@@ -20,4 +20,12 @@ void release(void* buf);
 // GET url → 写入 buf 像素区，响应体须恰为 w*h*2 字节；成功返回 true
 bool download(const std::string& url, void* buf);
 
+#ifndef PLATFORM_BUILD_DESKTOP
+// JPEG 版 (2026-12-28, 仅设备): GET url → TJpgD 软件解码 → 写入 buf 像素区。
+// 服务端对同一张图提供 JPEG 端点 (体积约 RGB565 的 1/6 ~ 1/18) 时优先用它。JPEG 宽高
+// 必须与 buf 一致; 端点缺失 / 下载失败 / 解码失败一律返回 false, 调用方回落 download()。
+// 同样只在 worker 线程调用; 解码状态全在本次调用内, 可多线程并发。
+bool download_jpeg(const std::string& url, void* buf);
+#endif
+
 }  // namespace rgb565

@@ -48,3 +48,10 @@ idf_component_register(SRCS "app_main.cpp" ${APP_LAYER_SRCS} ${MY_HAL_SRCS}
 target_compile_definitions(__idf_main PRIVATE
     "LV_ASSERT_HANDLER=abort();"
 )
+
+# LVGL 自带的 TJpgD (CONFIG_LV_USE_TJPGD) 头文件不在 LVGL 的公开 include 路径里;
+# app 层图库直接用它的裸 API 做 JPEG → RGB565 (app/apps/utils/rgb565_fetch.cpp)。
+# LVGL 的位置以上层 CMakeLists 的 EXTRA_COMPONENT_DIRS (../../dependencies) 为准。
+target_include_directories(__idf_main PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../../../dependencies/lvgl/src/libs/tjpgd"
+)

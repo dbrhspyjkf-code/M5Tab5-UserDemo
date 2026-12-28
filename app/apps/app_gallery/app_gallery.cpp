@@ -59,6 +59,7 @@ static constexpr int EDGE_TAP = 200;       // 全屏页左右边缘点按翻页�
 // 2026-12-26: 取消 96 张条数限制 → 固定 48 槽虚拟化网格 (48 × 98KB ≈ 4.7MB PSRAM 恒定,
 // LVGL 卡片对象数恒定 48, 无论相册 50 张还是 2000 张都不爆内存 / SDIO)。
 static constexpr int THUMB_SLOTS = 48;     // 槽位数 (> 屏幕可见 16 + 上下预取 16 = 32, 留 16 富余热缓存)
+static constexpr int THUMB_PARALLEL = 4;   // 并发下载的缩略图 worker 数 (链路坏时段往返 150~600ms, 靠并发摊掉每请求的等待)
 static constexpr int PREFETCH_ROWS = 2;    // 可见区上下各多预取 2 行
 static constexpr int LOC_MAX_W = 900;      // 右下角地点最大估算宽度 (超长按 UTF-8 截断)
 
@@ -513,15 +514,23 @@ bool AppGallery::_hasPendingThumb(uint32_t now)
 
 void AppGallery::_startThumbWorker()
 {
-    if (_thumb_running.exchange(true)) return;
+    // 并发 (2026-12-28): 本机 WiFi 链路 (esp_hosted) 时好时坏, 傍晚坏时段往返 150~600ms 且能
+    // 持续一小时以上 (好的时候只有几毫秒), 一次 HTTP 请求光握手 + 应答就要等 2 个以上往返
+    // —— 串行下载时坏时段一屏 16 张缩略图要一分钟, 与传多少字节关系不大。
+    // 开多个 worker 各走各的连接; 挑图在锁内完成 (置 2 = 下载中), 不会挑中同一张。
+    int live = _thumb_running.load();
+    while (live < THUMB_PARALLEL) {
+        if (_thumb_running.compare_exchange_weak(live, live + 1)) break;
+    }
+    if (live >= THUMB_PARALLEL) return;
     const uint32_t gen = _gen.load();
     const std::string base = _base();
     if (!GetHAL()->tryRunDetached([this, gen, base]() {
 #ifdef PLATFORM_BUILD_WEB
-            GetHAL()->uartMonitorSend("gal-thumbs-start");
+        GetHAL()->uartMonitorSend("gal-thumbs-start");
 #endif
-            // 逐张动态挑选当前可见窗口内离视口中心最近的未拉照片 (SDIO 友好: 全屏下载期暂停,
-            // 每张间隔 40ms; 窗口内全齐即刻退出 worker, 滚动时再按需唤醒)
+        // 逐张动态挑选当前可见窗口内离视口中心最近的未拉照片 (SDIO 友好: 全屏下载期暂停,
+        // 每张间隔 40ms; 窗口内全齐即刻退出 worker, 滚动时再按需唤醒)
             while (gen == _gen.load()) {
                 while (_full_in_flight.load() && gen == _gen.load())
                     GetHAL()->delay(100);
@@ -566,7 +575,19 @@ void AppGallery::_startThumbWorker()
                 snprintf(q, sizeof(q), "/gallery/thumb.rgb565?id=%s&w=%d&h=%d",
                          pick_id.c_str(), THUMB_W, THUMB_H);
                 void* buf = rgb565::alloc(THUMB_W, THUMB_H);
-                if (!buf || !rgb565::download(base + q, buf)) {
+                bool ok = false;
+                if (buf) {
+#ifndef PLATFORM_BUILD_DESKTOP
+                    // 设备: 先取 JPEG (体积约 RGB565 的 1/6), 端点缺失/解码失败再回落 RGB565
+                    char j[120];
+                    snprintf(j, sizeof(j), "/gallery/thumb.jpg?id=%s&w=%d&h=%d",
+                             pick_id.c_str(), THUMB_W, THUMB_H);
+                    ok = rgb565::download_jpeg(base + j, buf) || rgb565::download(base + q, buf);
+#else
+                    ok = rgb565::download(base + q, buf);
+#endif
+                }
+                if (!ok) {
                     rgb565::release(buf);
                     std::lock_guard<std::mutex> lk(_mu);
                     if (gen == _gen.load()) _thumb_fail_q.push_back(pick);
@@ -579,9 +600,9 @@ void AppGallery::_startThumbWorker()
                 }
                 GetHAL()->delay(40);
             }
-            _thumb_running = false;
+            _thumb_running--;
         })) {
-        _thumb_running = false;   // 起线程失败: 下一帧 _drainThumbs 重试
+        _thumb_running--;   // 起线程失败: 下一帧 _drainThumbs 重试
     }
 }
 
@@ -623,7 +644,7 @@ void AppGallery::_drainThumbs()
             }
         }
     }
-    if (_list_loaded && !_items.empty() && !_thumb_running.load() &&
+    if (_list_loaded && !_items.empty() && _thumb_running.load() < THUMB_PARALLEL &&
         !_full_in_flight.load() && _hasPendingThumb(now)) {
         _startThumbWorker();
     }
@@ -664,10 +685,25 @@ void AppGallery::_fetchFull(int idx)
 {
     if (_full_in_flight.exchange(true)) return;
     const uint32_t gen = _gen.load();
-    const std::string url = _base() + "/gallery/photo.rgb565?id=" + _items[idx].id;
+    const std::string id = _items[idx].id;
+    const std::string url = _base() + "/gallery/photo.rgb565?id=" + id;
+#ifndef PLATFORM_BUILD_DESKTOP
+    const std::string jpg_url = _base() + "/gallery/photo.jpg?id=" + id;
+    if (!GetHAL()->tryRunDetached([this, gen, idx, url, jpg_url]() {
+#else
     if (!GetHAL()->tryRunDetached([this, gen, idx, url]() {
+#endif
             void* buf = rgb565::alloc(FULL_W, FULL_H);
-            if (buf && !rgb565::download(url, buf)) {
+            bool ok = false;
+            if (buf) {
+#ifndef PLATFORM_BUILD_DESKTOP
+                // 设备: 先取 JPEG (体积约 RGB565 的 1/18), 端点缺失/解码失败再回落 RGB565
+                ok = rgb565::download_jpeg(jpg_url, buf) || rgb565::download(url, buf);
+#else
+                ok = rgb565::download(url, buf);
+#endif
+            }
+            if (buf && !ok) {
                 rgb565::release(buf);
                 buf = nullptr;
             }
