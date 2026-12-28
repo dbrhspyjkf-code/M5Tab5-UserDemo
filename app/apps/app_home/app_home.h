@@ -39,6 +39,20 @@ public:
 
     // 提醒/日程卡点击直达日程 app (installer 注入; 2026-12-01, web 未注入=无操作)
     void setOpenScheduleHandler(std::function<void()> cb) { _open_sched_cb = std::move(cb); }
+
+    // 仪表盘轮询的前台门 (2026-12-28): 置位期间 onRunning 不发起仪表盘轮询
+    // (OPi 三端点 + oneapp 日程 + 新股/新闻块, 后两者同一个 worker)。屏保盖着、
+    // 熄屏、别的 app 在前台时都不拉; 计时不推进 → 恢复可见时若已过期立即补拉。
+    // 天气 (15min) 不受影响: 屏保复用主页的天气缓存。
+    enum PollHold : int { kHoldScreensaver = 1, kHoldDim = 2 };
+    void setPollHold(int hold, bool on)
+    {
+        int v = _poll_hold.load();
+        while (true) {
+            int nv = on ? (v | hold) : (v & ~hold);
+            if (nv == v || _poll_hold.compare_exchange_weak(v, nv)) break;
+        }
+    }
     // 油管后台播放 ♪ 图标 (2026-11-06): getter 返回 "YT·标题" 或 "" (同收音机) +
     // 点击直达油管播放页的回调 (installer 注入)
     void setOpenYtHandler(std::function<void()> cb) { _open_yt_cb = std::move(cb); }
@@ -137,6 +151,8 @@ private:
     lv_obj_t*  _dash_ag2 = nullptr;
     std::function<void()> _open_sched_cb;     // 提醒/日程卡点击 → 打开日程 app (installer 注入)
     uint32_t   _last_dash_ms = 0;
+    std::atomic<int>     _poll_hold{0};        // 见 setPollHold
+    std::atomic<uint32_t> _last_sched_ms{0};   // 日程卡上次拉取 (worker 里 5min 节流)
     std::string _dash_glm_txt, _dash_glm2_txt, _dash_ds_txt, _dash_ag1_txt, _dash_ag2_txt;
     std::string _dash_sent_en_txt;
     std::string _hero_sent_en_txt, _hero_sent_cn_txt;  // hero 每日一句 (独立于轮播数据源)

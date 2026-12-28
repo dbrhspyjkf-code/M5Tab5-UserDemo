@@ -27,9 +27,12 @@ extern "C" void app_main(void)
     // external I2C bus) and start forwarding key events into the LVGL
     // keyboard group. No-op if the keyboard isn't attached.
     hal_tab5_keyboard_init();
+    // 200Hz (2026-12-28, 原 vTaskDelay(1) = 1000Hz): 每轮持 LVGL 锁调一遍所有
+    // app 的 onRunning, 1000 次唤醒/秒只是空转 (各 app 自身都按 millis 节流,
+    // 最快的音频/租约逻辑走各自 worker 线程); 触摸读取在 LVGL 任务里另有 30ms 周期。
     while (!app::IsDone()) {
         app::Update();
-        vTaskDelay(1);
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
     app::Destroy();
 }

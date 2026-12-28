@@ -152,5 +152,10 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CONFIG_LANGUAGE_ZH_CN=1
     CONFIG_BOARD_TYPE_M5STACK_CORE_TAB5=1
     CONFIG_USE_AUDIO_PROCESSOR=0
+    # P4 硬件 JPEG 编码器 (2026-12-28): 该开关在 xiaozhi 的 Kconfig.projbuild 里
+    # default y, 但那份 Kconfig 没被注册 (源码直接编进本组件), 不手动定义就永远
+    # 走 esp_new_jpeg 软件编码 —— 双色球拍照实测量级 ~1s; 硬件编码是几十 ms。
+    # image_to_jpeg.cpp 的硬件分支支持 RGB565 直输, 失败自动回落软件路径。
+    CONFIG_XIAOZHI_ENABLE_HARDWARE_JPEG_ENCODER=1
     CONFIG_IDF_TARGET_ESP32P4=1
 )

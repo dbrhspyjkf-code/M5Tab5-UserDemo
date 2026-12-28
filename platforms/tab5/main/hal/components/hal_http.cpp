@@ -79,6 +79,19 @@ typedef struct {
 // (2026-11-12 SDIO 181B 分配失败断言重启的根因链)。PSRAM 32MB, 随便用。
 static constexpr size_t kPsramBufThreshold = 20480;
 
+static constexpr int64_t kMaxBodyReserve = 8 * 1024 * 1024;
+
+// 首块数据时按 Content-Length 一次性预留: std::string 逐块 append 会扩容 realloc
+// 多次 (1.76MB 的照片要翻 7 倍), 大块经 CONFIG_SPIRAM_USE_MALLOC 直接落 PSRAM。
+// ⚠️ 外层条件曾写成 capacity() < kPsramBufThreshold —— 调用方已无条件
+// reserve(20480), 恒假, 这段预留从未执行过 (2026-12-28 修: 直接与 len 比)。
+static void _body_append(std::string& body, esp_http_client_handle_t client, const char* data, int len)
+{
+    int64_t cl = esp_http_client_get_content_length(client);
+    if (cl > (int64_t)body.capacity() && cl <= kMaxBodyReserve) body.reserve((size_t)cl + 1);
+    body.append(data, len);
+}
+
 static esp_err_t _http_event_handler(esp_http_client_event_t* evt)
 {
     auto* ctx = static_cast<_http_ctx_t*>(evt->user_data);
@@ -86,19 +99,130 @@ static esp_err_t _http_event_handler(esp_http_client_event_t* evt)
         ctx->resp_headers->emplace_back(evt->header_key, evt->header_value ? evt->header_value : "");
         return ESP_OK;
     }
-    if (evt->event_id == HTTP_EVENT_ON_DATA && ctx && ctx->body && evt->data_len > 0) {
-        // 首块数据时按 Content-Length 一次性预留: std::string 逐块 append 会
-        // 扩容 realloc 多次, 小容量落内部堆, 每次轮询都给内部堆留一串碎片
-        // (2026-11-07 邮件 158KB×2/分钟把内部堆搅碎实锤)。一次性的大块
-        // (>16KB) 经 CONFIG_SPIRAM_USE_MALLOC 直接落 PSRAM。
-        if (ctx->body->capacity() < kPsramBufThreshold) {
-            int64_t len = esp_http_client_get_content_length(evt->client);
-            if (len > (int64_t)ctx->body->capacity() && len <= 8 * 1024 * 1024)
-                ctx->body->reserve((size_t)len + 1);
-        }
-        ctx->body->append(static_cast<const char*>(evt->data), evt->data_len);
-    }
+    if (evt->event_id == HTTP_EVENT_ON_DATA && ctx && ctx->body && evt->data_len > 0)
+        _body_append(*ctx->body, evt->client, static_cast<const char*>(evt->data), evt->data_len);
     return ESP_OK;
+}
+
+// ─── GET 连接复用 (2026-12-28) ─────────────────────────────────────────────
+// 此前每个请求都 init/cleanup 一次 esp_http_client: 每个 HTTPS 请求 = 一次完整
+// TLS 握手 (P4 上是软件非对称运算, 数百毫秒级 CPU)。盯盘时 qt.gtimg.cn 5s 一发、
+// 主页 oneapp 日程每分钟一发, 握手开销远大于请求本身。
+//
+// 按 origin 缓存 keep-alive 连接 (httpPostKeepAlive 的机制推广到 GET):
+//   · 一把全局互斥锁, try_lock 拿不到就退回一次性连接 —— 复用从不阻塞别的
+//     请求, 并行度与旧行为完全一致 (大下载不会被同 origin 的请求堵住);
+//   · 固定 4 个槽, 同 origin 命中复用, 没空槽时轮转顶掉一个;
+//   · 复用前清掉上一请求设过的自定义头 (否则换 token 后仍带旧凭证);
+//   · 传输错误 (服务端已关空闲连接等) → 清掉该槽重建重试一次。
+// 响应体/响应头经静态指针交给事件回调 (复用句柄改不了 user_data), 持锁期间有效。
+static constexpr int kKaSlots = 4;
+struct KaSlot {
+    esp_http_client_handle_t client = nullptr;
+    std::string             origin;
+    std::vector<std::string> header_keys;   // 句柄上现存的请求头
+};
+static KaSlot    s_ka[kKaSlots];
+static int       s_ka_victim = 0;
+static std::mutex s_ka_mtx;                 // 持有者独占 s_ka* 与下面两个指针
+static std::string* s_ka_body                                             = nullptr;
+static std::vector<std::pair<std::string, std::string>>* s_ka_hdrs        = nullptr;
+
+static esp_err_t _ka_event_handler(esp_http_client_event_t* evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && s_ka_hdrs)
+        s_ka_hdrs->emplace_back(evt->header_key, evt->header_value ? evt->header_value : "");
+    else if (evt->event_id == HTTP_EVENT_ON_DATA && s_ka_body && evt->data_len > 0)
+        _body_append(*s_ka_body, evt->client, static_cast<const char*>(evt->data), evt->data_len);
+    return ESP_OK;
+}
+
+static std::string _origin_of(const std::string& url)
+{
+    auto scheme = url.find("://");
+    auto slash  = (scheme == std::string::npos) ? std::string::npos : url.find('/', scheme + 3);
+    return (slash == std::string::npos) ? url : url.substr(0, slash);
+}
+
+static esp_http_client_handle_t _ka_open(const std::string& origin)
+{
+    esp_http_client_config_t config = {};
+    config.url               = (origin + "/").c_str();   // init 只用 scheme/host/port
+    config.method            = HTTP_METHOD_GET;
+    config.event_handler     = _ka_event_handler;
+    config.timeout_ms        = 10000;                    // 每次请求按 URL 重设
+    config.buffer_size       = kPsramBufThreshold;
+    config.buffer_size_tx    = 512;
+    config.keep_alive_enable = true;
+    // https 必须给服务器校验选项, 否则 esp-tls 拒绝建连 (见 httpGet 注释)
+    config.crt_bundle_attach = esp_crt_bundle_attach;
+    return esp_http_client_init(&config);
+}
+
+static void _ka_close(KaSlot& s)
+{
+    if (s.client) esp_http_client_cleanup(s.client);
+    s.client = nullptr;
+    s.origin.clear();
+    s.header_keys.clear();
+}
+
+// 取得 (或新建) origin 的复用槽。返回时已持有 s_ka_mtx, 调用方负责 unlock;
+// 全局锁被占或建句柄失败 → nullptr (调用方走一次性连接)。
+static KaSlot* _ka_acquire(const std::string& origin)
+{
+    if (!s_ka_mtx.try_lock()) return nullptr;
+    for (auto& s : s_ka) {
+        if (s.client && s.origin == origin) return &s;
+    }
+    KaSlot* slot = nullptr;
+    for (auto& s : s_ka) {
+        if (!s.client) {
+            slot = &s;
+            break;
+        }
+    }
+    if (!slot) {   // 无空槽: 轮转顶掉一个
+        slot = &s_ka[s_ka_victim];
+        s_ka_victim = (s_ka_victim + 1) % kKaSlots;
+        _ka_close(*slot);
+    }
+    slot->client = _ka_open(origin);
+    if (!slot->client) {
+        s_ka_mtx.unlock();
+        return nullptr;
+    }
+    slot->origin = origin;
+    return slot;
+}
+
+static bool _ka_get(KaSlot& s, const std::string& url,
+                    const std::vector<std::pair<std::string, std::string>>& headers, int timeout_ms)
+{
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!s.client) {   // 上次失败后重建
+            s.origin      = _origin_of(url);
+            s.client      = _ka_open(s.origin);
+            if (!s.client) return false;
+        }
+        // 复用句柄: 先清上一请求的自定义头, 再设本次的
+        for (auto& k : s.header_keys) esp_http_client_delete_header(s.client, k.c_str());
+        s.header_keys.clear();
+        for (auto& [k, v] : headers) {
+            esp_http_client_set_header(s.client, k.c_str(), v.c_str());
+            s.header_keys.push_back(k);
+        }
+        esp_http_client_set_method(s.client, HTTP_METHOD_GET);
+        esp_http_client_set_url(s.client, url.c_str());
+        esp_http_client_set_timeout_ms(s.client, timeout_ms);
+
+        esp_err_t err = _net_perform(s.client);
+        if (err == ESP_OK) return true;
+        // 空闲连接已被服务端关掉等传输错误: 清掉重建重试一次
+        mclog::tagWarn(_tag, "keep-alive GET {} failed: {} (attempt {})", url, esp_err_to_name(err), attempt);
+        _ka_close(s);
+    }
+    return false;
 }
 
 hal::HalBase::HttpResponse_t HalEsp32::httpGet(
@@ -108,6 +232,27 @@ hal::HalBase::HttpResponse_t HalEsp32::httpGet(
     HttpResponse_t resp;
     std::string body;
     body.reserve(kPsramBufThreshold);   // PSRAM: 见 kPsramBufThreshold 注释
+
+    // 先走 keep-alive 复用槽 (同 origin 免 TLS 握手); 锁被占/建句柄失败则回落一次性连接
+    if (KaSlot* ka = _ka_acquire(_origin_of(url))) {
+        s_ka_body = &body;
+        s_ka_hdrs = &resp.resp_headers;
+        bool ok   = _ka_get(*ka, url, headers, _http_get_timeout_ms(url));
+        if (ok) {
+            resp.status = esp_http_client_get_status_code(ka->client);
+            resp.ok     = (resp.status >= 200 && resp.status < 300);
+        }
+        s_ka_body = nullptr;
+        s_ka_hdrs = nullptr;
+        s_ka_mtx.unlock();
+        if (ok) {
+            resp.body = std::move(body);
+        } else {
+            mclog::tagWarn(_tag, "GET {} failed (keep-alive, gave up)", url);
+        }
+        return resp;   // 两次尝试 (含重建) 都败 = 通路问题, 与一次性连接的失败语义一致
+    }
+
     _http_ctx_t ctx{&body, &resp.resp_headers};
 
     esp_http_client_config_t config = {};
@@ -279,11 +424,12 @@ static std::mutex s_keepalive_mutex;
 static esp_http_client_handle_t s_keepalive_client = nullptr;
 static std::string s_keepalive_origin;
 static std::string* s_keepalive_body = nullptr;
+static std::vector<std::string> s_keepalive_header_keys;   // 句柄上现存的请求头
 
 static esp_err_t _keepalive_event_handler(esp_http_client_event_t* evt)
 {
     if (evt->event_id == HTTP_EVENT_ON_DATA && s_keepalive_body && evt->data_len > 0)
-        s_keepalive_body->append(static_cast<const char*>(evt->data), evt->data_len);
+        _body_append(*s_keepalive_body, evt->client, static_cast<const char*>(evt->data), evt->data_len);
     return ESP_OK;
 }
 
@@ -294,6 +440,7 @@ static void _keepalive_cleanup()
         s_keepalive_client = nullptr;
     }
     s_keepalive_origin.clear();
+    s_keepalive_header_keys.clear();
 }
 
 hal::HalBase::HttpResponse_t HalEsp32::httpPostKeepAlive(
@@ -329,8 +476,15 @@ hal::HalBase::HttpResponse_t HalEsp32::httpPostKeepAlive(
                 return {};
             }
             s_keepalive_origin = origin;
-            for (auto& [k, v] : headers)
-                esp_http_client_set_header(s_keepalive_client, k.c_str(), v.c_str());
+        }
+
+        // 每次请求都重设请求头 (2026-12-28 修): 此前只在建连首帧设置, 同 origin
+        // 复用时后续调用传入的 headers 被静默忽略 —— 换 token 后仍带旧凭证。
+        for (auto& k : s_keepalive_header_keys) esp_http_client_delete_header(s_keepalive_client, k.c_str());
+        s_keepalive_header_keys.clear();
+        for (auto& [k, v] : headers) {
+            esp_http_client_set_header(s_keepalive_client, k.c_str(), v.c_str());
+            s_keepalive_header_keys.push_back(k);
         }
 
         std::string body;

@@ -848,7 +848,11 @@ void AppHome::onRunning()
 
     // Dashboard cards — poll hermes every 60s. All four endpoints are
     // server-side caches (ms-fast), the worker does the HTTP off the UI loop.
-    if (_last_dash_ms == 0 || now - _last_dash_ms > 60 * 1000) {
+    // 前台门 (2026-12-28): 主页不可见 (屏保/熄屏/别的 app 在前台) 时不拉。
+    // 此前 Mooncake 对所有 app 每轮都调 onRunning, 这组轮询熄屏期间也每 60s
+    // 照跑 (其中日程是 oneapp HTTPS, 每次一个完整 TLS 握手)。
+    bool home_visible = _poll_hold.load() == 0 && _scr && lv_screen_active() == _scr;
+    if (home_visible && (_last_dash_ms == 0 || now - _last_dash_ms > 60 * 1000)) {
         _last_dash_ms = now;
         _fetch_dashboard();
     }
@@ -1319,7 +1323,14 @@ void AppHome::_fetch_dashboard()
         // 数据源, 弃用)。取今天 0 点起的最近两条 (提醒+行程按开始时间升序),
         // 未登录/失败保持占位。
         {
-            auto tok = NotesAccountPanel::token();
+            // 5min 节流 (2026-12-28, 与屏保 agenda 同周期): 此前跟随仪表盘每 60s
+            // 拉一次, 而 hal_http 每请求新建连接 = 每分钟一个完整 TLS 握手。
+            // 按墙上时钟判到期: 主页离开再回来若已过 5min, 这一轮就补拉。
+            uint32_t snow = GetHAL()->millis();
+            uint32_t slast = _last_sched_ms.load();
+            bool sched_due = slast == 0 || snow - slast >= 5 * 60 * 1000;
+            if (sched_due) _last_sched_ms.store(snow);
+            auto tok = sched_due ? NotesAccountPanel::token() : std::string();
             if (!tok.empty()) {
                 std::vector<std::pair<std::string, std::string>> shdr
                     = {{"Authorization", "Bearer " + tok}};
