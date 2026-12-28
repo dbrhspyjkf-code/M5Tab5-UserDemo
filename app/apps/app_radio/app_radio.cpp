@@ -24,6 +24,7 @@
 #include <nlohmann/json.hpp>
 #include "../utils/psram_json.h"
 #include "../utils/psram_static.h"
+#include "../utils/audio/resampler_16k_24k.h"
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -320,36 +321,13 @@ inline int ring_used()
     return u >= 0 ? u : u + kRingSize;
 }
 
-// 16k→24k 线性重采样(xiaozhi 输出固定 24kHz; 比率恰 2:3)。
-// 相位状态跨块保持: 每输出步进 2/3 输入样本, 每 3 输出耗 2 输入。
-struct Resampler {
-    int32_t prev = 0;   // 上一输入样本
-    int phase = 0;      // 下一输出点在 (prev, cur) 区间的 1/3 步位置
-    int16_t out[3072];  // 输出缓冲(2048 输入样本最多产 3072)
-    void process(const int16_t* in, int n, bool reset) {
-        if (reset) { prev = 0; phase = 0; }
-        int oc = 0;
-        for (int i = 0; i < n; i++) {
-            int32_t cur = in[i];
-            while (phase < 3) {
-                out[oc++] = (int16_t)(prev + (cur - prev) * phase / 3);
-                if (oc == (int)(sizeof(out) / sizeof(out[0]))) {
-                    xiaozhi_codec_write(out, oc);
-                    oc = 0;
-                }
-                phase += 2;
-            }
-            phase -= 3;
-            prev = cur;
-        }
-        if (oc > 0) xiaozhi_codec_write(out, oc);   // 阻塞式: DMA 满即背压
-    }
-};
 // 重采样器与流暂存原为静态 .bss (共 ~14KB), 终身占内部 RAM; 整块搬 PSRAM
 // (2026-12-28 内部 RAM 优化, 见 utils/psram_static.h)。无 DMA/ISR 访问。
+// 重采样算法与油管共用 utils/audio/resampler_16k_24k.h (独立子类型 = 独立状态)。
 struct RadioDrainBuf { int16_t v[2048]; };   // 恒取偶数样本
 struct RadioInBuf   { uint8_t v[4096]; };
-static Resampler& radio_rs() { return psram_static<Resampler>(); }
+struct RadioRs : Resampler16to24 {};
+static Resampler16to24& radio_rs() { return psram_static<RadioRs>(); }
 
 void ring_drain()
 {
@@ -657,7 +635,7 @@ void radio_task_fn(TaskCtx ctx)
                     ok = true;
                     if (!s_ring)
                         s_ring = (uint8_t*)heap_caps_malloc(kRingSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                    radio_rs().prev = 0; radio_rs().phase = 0;   // 重采样器随新流复位
+                    radio_rs().reset();                         // 重采样器随新流复位
                     feed_pcm(inbuf, first, odd_carry, have_odd);
                     mclog::tagInfo(TAG, "stream up: {} (sc={} first={}B ring={})",
                                    stn.name, sc, first, s_ring ? "ok" : "none");

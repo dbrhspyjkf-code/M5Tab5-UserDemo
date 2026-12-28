@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include "../utils/psram_json.h"
 #include "../utils/psram_static.h"
+#include "../utils/audio/resampler_16k_24k.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -1865,35 +1866,13 @@ inline int yt_ring_used()
     return u >= 0 ? u : u + kYtRingSize;
 }
 
-struct YtResampler {
-    int32_t prev = 0;
-    int phase = 0;
-    int16_t out[3072];
-    void process(const int16_t* in, int n, bool reset)
-    {
-        if (reset) { prev = 0; phase = 0; }
-        int oc = 0;
-        for (int i = 0; i < n; i++) {
-            int32_t cur = in[i];
-            while (phase < 3) {
-                out[oc++] = (int16_t)(prev + (cur - prev) * phase / 3);
-                if (oc == (int)(sizeof(out) / sizeof(out[0]))) {
-                    xiaozhi_codec_write(out, oc);
-                    oc = 0;
-                }
-                phase += 2;
-            }
-            phase -= 3;
-            prev = cur;
-        }
-        if (oc > 0) xiaozhi_codec_write(out, oc);
-    }
-};
 // 重采样器与流暂存原为静态 .bss (共 ~14KB), 终身占内部 RAM; 整块搬 PSRAM
 // (2026-12-28 内部 RAM 优化, 见 utils/psram_static.h)。无 DMA/ISR 访问。
+// 重采样算法与收音机共用 utils/audio/resampler_16k_24k.h (独立子类型 = 独立状态)。
 struct YtDrainBuf { int16_t v[2048]; };
 struct YtInBuf    { uint8_t v[4096]; };
-static YtResampler& yt_rs() { return psram_static<YtResampler>(); }
+struct YtRs : Resampler16to24 {};
+static Resampler16to24& yt_rs() { return psram_static<YtRs>(); }
 
 void yt_ring_drain()
 {
@@ -2068,8 +2047,7 @@ void AppYt::_startTask()
                     finish(3, -4, "ring alloc");
                     continue;
                 }
-                yt_rs().prev = 0;
-                yt_rs().phase = 0;
+                yt_rs().reset();
                 yt_feed_pcm(inbuf, first, odd_carry, have_odd);
                 _pcm_bytes.fetch_add(first);
                 mclog::tagInfo(TAG, "pcm up: sc={} first={}B", sc, first);

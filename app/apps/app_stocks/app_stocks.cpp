@@ -1578,18 +1578,22 @@ void AppStocks::_openChart(const std::string& title, const std::string& ifzq_cod
         lv_obj_align(_chart_marquee, LV_ALIGN_TOP_LEFT, mx, 62);
     }
 
-    // canvas: 1280x616 = 全屏 - 顶部两行; ARGB8888 (堆缓冲, worker 绘制在 UI 线程做)
-    // 3.2MB 大块: 设备端 SPIRAM_USE_MALLOC=y, malloc 自动落 PSRAM;
+    // canvas: 1280x616 = 全屏 - 顶部两行; RGB565 (堆缓冲, worker 绘制在 UI 线程做)
+    // 1.6MB 大块: 设备端 SPIRAM_USE_MALLOC=y, malloc 自动落 PSRAM;
     // 勿用 heap_caps_malloc(MALLOC_CAP_SPIRAM) —— SPIRAM_USE_CAPS_ALLOC
     // 未开时该 cap 分配必返回 NULL (2026-10-27 实锤: 分时图不显示根因).
-    _chart_pixels = malloc(CHART_W * CHART_H * 4);
+    // 2026-12-28 由 ARGB8888 (3.2MB) 改 RGB565: 图表全部是不透明实色 (px_* 只写
+    // XRGB, 本来就没有 alpha 混合), 屏幕本身就是 RGB565 —— ARGB 画布每次重绘
+    // (十字线拖动是全画布 invalidate) LVGL 都要逐像素转一次格式, 纯浪费。
+    // 最终落屏颜色相同 (都是 565 量化), 省 1.6MB PSRAM + 去掉转换。
+    _chart_pixels = malloc(CHART_W * CHART_H * 2);
     if (_chart_pixels) {
-        memset(_chart_pixels, 0, CHART_W * CHART_H * 4);
+        memset(_chart_pixels, 0, CHART_W * CHART_H * 2);
     } else {
         mclog::tagWarn(TAG, "chart canvas alloc failed");
     }
     _chart_canvas = lv_canvas_create(_detail_modal);
-    lv_canvas_set_buffer(_chart_canvas, _chart_pixels, CHART_W, CHART_H, LV_COLOR_FORMAT_ARGB8888);
+    lv_canvas_set_buffer(_chart_canvas, _chart_pixels, CHART_W, CHART_H, LV_COLOR_FORMAT_RGB565);
     lv_obj_align(_chart_canvas, LV_ALIGN_TOP_LEFT, 0, CHART_TOP);
     // 十字线触摸: 点按钉住/再点取消, 按住拖动跟手 (oneapp 2026-12-20 同款).
     // 弹窗期间全局手势本就全屏蔽 (_installSwipeGesture 双轨都查 _detail_modal),
@@ -1990,12 +1994,18 @@ void AppStocks::_chartViewWorker(int view, std::string code, std::shared_ptr<boo
     (void)alive;
 }
 
-// ── 绘制辅助: 在 canvas 像素上画横线/矩形/折线 (ARGB8888, XRGB 值即可) ──
+// ── 绘制辅助: 在 canvas 像素上画横线/矩形/折线 (RGB565 画布, 入参仍是 XRGB 值) ──
 namespace {
+// XRGB8888 → RGB565 (各通道截高位, 与 LVGL 自身的格式转换一致)
+inline uint16_t px565(uint32_t color)
+{
+    return (uint16_t)(((color >> 8) & 0xF800) | ((color >> 5) & 0x07E0) | ((color >> 3) & 0x001F));
+}
 inline void px_fill(void* pix, int W, int H, uint32_t color)
 {
-    uint32_t* p = (uint32_t*)pix;
-    for (int i = 0; i < W * H; i++) p[i] = color | 0xFF000000;
+    uint16_t* p = (uint16_t*)pix;
+    const uint16_t v = px565(color);
+    for (int i = 0; i < W * H; i++) p[i] = v;
 }
 inline void px_rect(void* pix, int W, int H, int x0, int y0, int x1, int y1, uint32_t color)
 {
@@ -2003,9 +2013,10 @@ inline void px_rect(void* pix, int W, int H, int x0, int y0, int x1, int y1, uin
     if (y0 < 0) y0 = 0;
     if (x1 >= W) x1 = W - 1;
     if (y1 >= H) y1 = H - 1;
+    const uint16_t v = px565(color);
     for (int y = y0; y <= y1; y++) {
-        uint32_t* row = (uint32_t*)pix + y * W;
-        for (int x = x0; x <= x1; x++) row[x] = color | 0xFF000000;
+        uint16_t* row = (uint16_t*)pix + y * W;
+        for (int x = x0; x <= x1; x++) row[x] = v;
     }
 }
 inline void px_line(void* pix, int W, int H, int x0, int y0, int x1, int y1, uint32_t color)
@@ -2014,9 +2025,10 @@ inline void px_line(void* pix, int W, int H, int x0, int y0, int x1, int y1, uin
     int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
     int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
+    const uint16_t v = px565(color);
     for (;;) {
         if (x0 >= 0 && x0 < W && y0 >= 0 && y0 < H)
-            ((uint32_t*)pix)[y0 * W + x0] = color | 0xFF000000;
+            ((uint16_t*)pix)[y0 * W + x0] = v;
         if (x0 == x1 && y0 == y1) break;
         int e2 = 2 * err;
         if (e2 >= dy) { err += dy; x0 += sx; }
@@ -2123,7 +2135,7 @@ void AppStocks::_drawChartCanvas(const ChartData& c)
         }
         // 涨跌色: 最新价 vs 昨收 (无昨收回退开盘首值)
         const uint32_t line_col = ps.back() >= base ? COL_UP : COL_DOWN;
-        // 面积 (ARGB 画布无 alpha 混合 → 直接用与底色 16% 混合后的实色)
+        // 面积 (画布无 alpha 混合 → 直接用与底色 16% 混合后的实色)
         {
             const uint32_t fill_col = lerp_color(COL_BG, line_col, 0.16f);
             int prev_x = x_of(0), prev_y = y_of(ps[0]);
@@ -2327,7 +2339,7 @@ void AppStocks::_chartCrossDraw(void* pix, const std::vector<KBar>& bars, int kl
     const int x = x_of(i);
     const int y = y_of(_chart_cross_p);
 
-    // 虚线十字 (白 65% 混底色实色, ARGB 画布无 alpha 混合): 竖线贯穿价格区+副图,
+    // 虚线十字 (白 65% 混底色实色, 画布无 alpha 混合): 竖线贯穿价格区+副图,
     // 横线贯穿图区
     {
         const uint32_t col = lerp_color(0x0A1610, 0xFFFFFF, 0.65f);
