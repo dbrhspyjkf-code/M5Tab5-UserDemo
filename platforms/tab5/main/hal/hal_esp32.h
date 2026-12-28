@@ -61,19 +61,11 @@ public:
     std::string capturePhotoFrame() override;
     std::string jpegEncodeFrame(const std::string& rgb565_frame, int quality = 80) override;
 
+    // set/getSpeakerVolume 保留 (play_tone 用 getSpeakerVolume()>0 做门); 原厂
+    // demo 的 audioPlay/录音测试/mp3 测试 2026-12-28 整体移除, 走基类空实现,
+    // 设备音频一律 xiaozhi AudioCodec (见 hal_audio.cpp 注释)
     void setSpeakerVolume(uint8_t volume) override;
     uint8_t getSpeakerVolume() override;
-    void audioRecord(std::vector<int16_t>& data, uint16_t durationMs, float gain = 80.0f) override;
-    void audioPlay(std::vector<int16_t>& data, bool async = true) override;
-    void startDualMicRecordTest() override;
-    MicTestState_t getDualMicRecordTestState() override;
-    void startHeadphoneMicRecordTest() override;
-    MicTestState_t getHeadphoneMicRecordTestState() override;
-    void startPlayMusicTest() override;
-    MusicPlayState_t getMusicPlayTestState() override;
-    void stopPlayMusicTest() override;
-    void playStartupSfx() override;
-    void playShutdownSfx() override;
 
     void setExtAntennaEnable(bool enable) override;
     bool getExtAntennaEnable() override;

@@ -1,4 +1,5 @@
 #include "app_rfid.h"
+#include "../utils/cbin_fonts.h"
 #include "../utils/theme/theme.h"
 #include <mooncake_log.h>
 #include <hal/hal.h>
@@ -31,11 +32,9 @@ static const char* TAG = "rfid";
 #ifndef PLATFORM_BUILD_DESKTOP
 #include <cbin_font.h>
 #include "../utils/assets/assets_partition.h"
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 static const lv_font_t* zh_font_lg()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 static const lv_font_t* zh_font_sm()

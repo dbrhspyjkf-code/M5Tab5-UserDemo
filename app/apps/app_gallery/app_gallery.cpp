@@ -1,4 +1,5 @@
 #include "app_gallery.h"
+#include "../utils/cbin_fonts.h"
 #include "../utils/rgb565_fetch.h"
 #include "../utils/theme/theme.h"   // 2026-11-09 屏底接全局主题
 #include <mooncake_log.h>
@@ -13,12 +14,10 @@
 #ifndef PLATFORM_BUILD_DESKTOP
 #include "../utils/assets/assets_partition.h"
 #include <cbin_font.h>
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 // 30px 全字库 (标题 / 拍摄时间)
 static const lv_font_t* zh30()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 // 24px (状态/按钮/序号/拍摄地点; res 分区缺失时退回 30px)

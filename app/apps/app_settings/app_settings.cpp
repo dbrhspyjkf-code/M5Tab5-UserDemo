@@ -1,4 +1,5 @@
 #include "app_settings.h"
+#include "../utils/cbin_fonts.h"
 #include "../app_voice_input/app_voice_input.h"
 #include "../utils/psram_json.h"
 #include "../utils/psram_static.h"
@@ -39,9 +40,8 @@ static const lv_font_t* zh_font_30()
 #if defined(PLATFORM_BUILD_WEB)
     return webui::font_30();
 #elif !defined(PLATFORM_BUILD_DESKTOP)
-    extern const uint8_t font_puhui_common_30_4_bin_start[] asm("_binary_font_puhui_common_30_4_bin_start");
     static lv_font_t* f = nullptr;
-    if (!f) f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    if (!f) f = cbin_fonts::zh30();
     return f;
 #else
     return &font_puhui_20_4;

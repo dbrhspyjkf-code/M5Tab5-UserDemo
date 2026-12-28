@@ -1,4 +1,5 @@
 #include "app_voice_input.h"
+#include "../utils/cbin_fonts.h"
 #include <hal/hal.h>
 #include <mooncake_log.h>
 #include <esp_log.h>
@@ -29,9 +30,7 @@ static const lv_font_t* vi_zh_font()
 #if defined(PLATFORM_BUILD_WEB)
     return webui::font_24();
 #elif !defined(PLATFORM_BUILD_DESKTOP)
-    extern const uint8_t font_puhui_common_30_4_bin_start[]
-        asm("_binary_font_puhui_common_30_4_bin_start");
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 #else
     return &font_puhui_20_4;

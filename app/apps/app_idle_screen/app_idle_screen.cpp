@@ -1,4 +1,5 @@
 #include "app_idle_screen.h"
+#include "../utils/cbin_fonts.h"
 #include "../app_home/app_home.h"
 #include "../app_voice_input/app_voice_input.h"
 #include "../utils/datetime/lunar_calendar.h"
@@ -23,11 +24,9 @@
 // C-array font.
 #ifndef PLATFORM_BUILD_DESKTOP
 #include <cbin_font.h>
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 static const lv_font_t* zh_font_lg()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 #elif defined(PLATFORM_BUILD_WEB)

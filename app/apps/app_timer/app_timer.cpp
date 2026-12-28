@@ -2,6 +2,7 @@
  * app_timer — 计时器实现(参考 M5DIAL app_timer,Tab5 触摸版)。
  */
 #include "app_timer.h"
+#include "../utils/cbin_fonts.h"
 #include "../utils/theme/theme.h"
 #include <hal/hal.h>
 #include <mooncake_log.h>
@@ -11,11 +12,9 @@
 
 #ifndef PLATFORM_BUILD_DESKTOP
 #include <cbin_font.h>
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 static const lv_font_t* zh_font_lg()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 #include "../utils/assets/assets_partition.h"
@@ -24,7 +23,7 @@ static const lv_font_t* zh_font_md()
     static lv_font_t* f = []() -> lv_font_t* {
         const uint8_t* p = assets_part::find("font_zh_24");
         return p ? cbin_font_create(const_cast<uint8_t*>(p))
-                 : cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+                 : cbin_fonts::zh30();
     }();
     return f;
 }

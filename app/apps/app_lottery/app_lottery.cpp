@@ -1,4 +1,5 @@
 #include "app_lottery.h"
+#include "../utils/cbin_fonts.h"
 
 #include <mooncake_log.h>
 #include <hal/hal.h>
@@ -18,12 +19,10 @@
 #ifndef PLATFORM_BUILD_DESKTOP
 #include <cbin_font.h>
 #include "../utils/assets/assets_partition.h"
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 // 30px 全字库 (标题/按钮)
 static const lv_font_t* zh30()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 // 20px res 分区 (小字/球号)

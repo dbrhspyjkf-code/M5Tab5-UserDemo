@@ -24,6 +24,7 @@
  * TOKEN/注册全平台可用。header-only, 三平台 CMake GLOB 自动收。
  */
 #include <hal/hal.h>
+#include "../cbin_fonts.h"
 #include <mooncake_log.h>
 #include <lvgl.h>
 #include <nlohmann/json.hpp>
@@ -57,14 +58,12 @@ inline const lv_font_t* sm() { return webui::font_20(); }
 #else
 #include <cbin_font.h>
 #include "../assets/assets_partition.h"   // assets_part::find (res 分区字体, 仅设备分支引用)
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 namespace na_font {
 // 分层与主页一致: lg=内嵌 30px, md=res font_zh_24, sm=res font_zh_20,
 // res 异常回退 30px (勿合并档位, app_home 同款注释)
 inline const lv_font_t* lg()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 inline const lv_font_t* md()

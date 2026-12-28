@@ -89,10 +89,10 @@ file(GLOB COMMON_SOUNDS "${XZ}/assets/common/*.ogg")
 
 # Full-coverage Chinese chat font (GB2312 common ~3500 glyphs). The builtin
 # font_puhui_basic only has a small subset, so LLM replies render as boxes.
-# cbin font data is used in-place from flash (no big RAM copy).
-# (The 20px small-label variant moved to the "assets" partition — packed by
-# platforms/tab5/tools/pack_assets.py, loaded via app/apps/utils/assets/.)
-set(CHAT_FONT_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../managed_components/78__xiaozhi-fonts/cbin/font_puhui_common_30_4.bin")
+# 2026-12-28: the 30px cbin (2.5MB, 27% of the factory partition) is no longer
+# embedded here — it lives in the "res" partition (asset font_zh_30, packed by
+# platforms/tab5/tools/pack_assets.py) and is loaded via app/apps/utils/cbin_fonts.h.
+# ⚠️ flashing this build requires reflashing res (0x910000 assets.img) too.
 
 # ── Include directories ───────────────────────────────────────────────────
 set(BSP_PRIV "${CMAKE_CURRENT_SOURCE_DIR}/../m5stack_tab5/priv_include")
@@ -115,7 +115,7 @@ set(INCLUDE_DIRS
 
 idf_component_register(
     SRCS            ${SOURCES}
-    EMBED_FILES     ${LANG_SOUNDS} ${COMMON_SOUNDS} ${CHAT_FONT_BIN}
+    EMBED_FILES     ${LANG_SOUNDS} ${COMMON_SOUNDS}
     INCLUDE_DIRS    ${INCLUDE_DIRS}
     WHOLE_ARCHIVE
     PRIV_REQUIRES

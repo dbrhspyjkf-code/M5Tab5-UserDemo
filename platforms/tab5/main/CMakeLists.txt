@@ -16,7 +16,6 @@ file(GLOB_RECURSE MY_HAL_SRCS
 
 idf_component_register(SRCS "app_main.cpp" ${APP_LAYER_SRCS} ${MY_HAL_SRCS}
                     INCLUDE_DIRS "." ${APP_LAYER_INCS}
-                    EMBED_TXTFILES "../audio/speaker_test.mp3" "../audio/startup_sfx.mp3" "../audio/shutdown_sfx.mp3"
                     REQUIRES
                         mooncake
                         mooncake_log
@@ -32,7 +31,6 @@ idf_component_register(SRCS "app_main.cpp" ${APP_LAYER_SRCS} ${MY_HAL_SRCS}
                         imlib
                         esp_video
                         keypad_scanner_tca8418
-                        chmorgan__esp-audio-player
                         espressif__usb_host_hid
                         usb
                         78__esp-ml307

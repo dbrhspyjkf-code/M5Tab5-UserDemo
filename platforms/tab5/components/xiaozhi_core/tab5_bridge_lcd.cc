@@ -1,4 +1,5 @@
 #include "tab5_bridge_lcd.h"
+#include "cbin_fonts.h"
 #include "application.h"
 #include "xiaozhi_ctl.h"
 #include <cbin_font.h>
@@ -79,12 +80,10 @@ static const lv_image_dsc_t* emotion_to_emoji(const char* e)
 
 // ─── Fonts ────────────────────────────────────────────────────────────────────
 // GB2312 common ~3500 glyphs, referenced in-place from flash (no big RAM copy).
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 
 static const lv_font_t* zh_font()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 

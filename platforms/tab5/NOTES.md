@@ -27,7 +27,7 @@ docker run --rm \
 
 ```bash
 cd platforms/tab5
-python3 tools/pack_assets.py          # 生成 build/assets.img（改了 home_bg/字体后必跑）
+python3 tools/pack_assets.py          # 生成 build/assets.img（改了字体/资产后必跑）
 esptool --chip esp32p4 -p /dev/cu.usbmodem1301 -b 460800 \
   --before default-reset --after hard-reset write-flash \
   --flash-mode dio --flash-size 16MB --flash-freq 80m \
@@ -51,9 +51,10 @@ esptool --chip esp32p4 -p /dev/cu.usbmodem1301 -b 460800 \
 |---|---|---|---|
 | nvs | 0x9000 | 24K | 配置（ha_token/reachy_host 等）——偏移勿动，动了丢配置 |
 | factory | 0x10000 | 9M | app（瘦身后 ~6.9M，余 26%） |
-| res | 0x910000 | 5.5M | 只读资源：home_bg + 20/24px 中文字体（pack_assets.py 打包，`app/apps/utils/assets/` 经 esp_partition_mmap 原址读） |
-| model | 0xd10000 | 512K | xiaozhi srmodels 语音模型 |
-| （尾部预留） | 0xf10000 | ~0.9M | 未来扩 factory / OTA / 恢复 xiaozhi assets 分区用 |
+| res | 0x910000 | 5.5M | 只读资源：30/20/24px 中文字体 + 拼音/GBK 表（pack_assets.py 打包，`app/apps/utils/assets/` 经 esp_partition_mmap 原址读）。2026-12-28 起 30px 字体（2.5MB）由 app 镜像挪到这里，镜像约 5.2M/5.5M |
+| model | 0xe90000 | 512K | xiaozhi srmodels 语音模型 |
+| coredump | 0xf10000 | 64K | 崩溃现场（`idf.py coredump-info`） |
+| （尾部预留） | 0xf20000 | ~0.9M | 未来扩 factory / OTA / 恢复 xiaozhi assets 分区用 |
 
 注意：
 - `res` 分区标签刻意避开 `assets`——xiaozhi 的 Assets 系统（MCP 表情包下载）
@@ -104,7 +105,7 @@ esp_hosted Kconfig 默认值是错的。Tab5 实际引脚（已写入 sdkconfig�
 
 ### 中文字体三档（2026-10-25）
 
-- 30px `zh_font_lg`：cbin 内嵌固件（xiaozhi 组件，对话框/状态栏/屏保）
+- 30px `zh_font_lg`：res 分区 `font_zh_30`（2026-12-28 起由内嵌改 res，见 `app/apps/utils/cbin_fonts.h`；**改动后刷机必须连 res 一起刷**，只 app-flash 会满屏方框）
 - 24px `zh_font_md`：res 分区 `font_zh_24`，**自产**——`tools/gen_cbin_font.py`
   从 `78__xiaozhi-fonts/ttf/puhei-common.ttf` 生成（lv_font_conv 出 C 数组再平铺成 cbin 格式），
   源 .bin 存 `app/assets/fonts/`。主页仪表卡正文用。

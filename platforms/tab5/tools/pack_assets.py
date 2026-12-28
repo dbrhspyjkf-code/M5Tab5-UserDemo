@@ -7,14 +7,19 @@
   [资产数据，起始位置 4 字节对齐]
 
 资产来源:
-  home_bg    — 从 app/assets/images/home_bg.c 解析出的 RGB565 位图（单一数据源，
-               桌面模拟器继续链接该 .c；真机镜像从这里提取，不维护第二份 .bin）
+  font_zh_30 — managed_components/78__xiaozhi-fonts/cbin/font_puhui_common_30_4.bin
+               (2.5MB 全量中文; 2026-12-28 起由内嵌 app 镜像改放这里, 固件
+               factory 分区当时已用 93%。⚠️ 本资产进 res 后刷机必须连 res 一起刷,
+               否则中文全部回落默认拉丁字体; 见 app/apps/utils/cbin_fonts.h)
+  font_zh_24 — app/assets/fonts/font_puhui_common_24_4.bin (tools/gen_cbin_font.py 自产)
   font_zh_20 — managed_components/78__xiaozhi-fonts/cbin/font_puhui_common_20_4.bin
+
+已移除: home_bg (1.76MB 主页壁纸, 2026-10 起设备侧零引用, 2026-12-28 清出为
+         font_zh_30 腾位置; 桌面模拟器仍直接链接 app/assets/images/home_bg.c)
 
 用法: python3 tools/pack_assets.py [输出.img]   （默认 build/assets.img）
 """
 import os
-import re
 import struct
 import sys
 
@@ -26,23 +31,15 @@ NAME_LEN = 32
 ENTRY_SIZE = 40
 
 
-def parse_c_array(c_path, sym):
-    """提取 C 源文件里 `sym[] = { 0x..,... };` 的全部字节。"""
-    text = open(c_path, encoding="utf-8", errors="replace").read()
-    m = re.search(re.escape(sym) + r"\s*\[\s*\]\s*=\s*\{(.*?)\};", text, re.S)
-    if not m:
-        raise RuntimeError(f"symbol {sym} not found in {c_path}")
-    data = bytes(int(tok, 16) for tok in re.findall(r"0x[0-9a-fA-F]+", m.group(1)))
-    return data
 
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "assets.img")
 
-    bg = parse_c_array(
-        os.path.join(ROOT, "../../app/assets/images/home_bg.c"), "home_bg_map")
-    if len(bg) != 1280 * 720 * 2:
-        raise RuntimeError(f"home_bg_map: expect {1280*720*2} bytes, got {len(bg)}")
+    # 30px 全量中文: 原内嵌在 app 镜像 (xiaozhi_core EMBED_FILES), 挪到 res
+    font30 = open(
+        os.path.join(ROOT, "managed_components/78__xiaozhi-fonts/cbin/"
+                      "font_puhui_common_30_4.bin"), "rb").read()
 
     font20 = open(
         os.path.join(ROOT, "managed_components/78__xiaozhi-fonts/cbin/"
@@ -65,8 +62,10 @@ def main():
     if len(gbk_tbl) % 4 != 0:                  # 资产间 4 字节对齐铁律
         gbk_tbl += b"\x00" * (4 - len(gbk_tbl) % 4)
 
-    assets = [("home_bg", bg), ("font_zh_20", font20), ("font_zh_24", font24),
+    assets = [("font_zh_30", font30), ("font_zh_20", font20), ("font_zh_24", font24),
               ("pinyin_tbl", pinyin_tbl), ("gbk_tbl", gbk_tbl)]
+
+    PART_SIZE = 0x580000   # partitions.csv: res 5.5M @0x910000
 
     header_size = 16 + ENTRY_SIZE * len(assets)
     off = (header_size + 3) & ~3  # 数据区 4 字节对齐
@@ -81,6 +80,9 @@ def main():
         if pad:
             blob += b"\x00" * pad
             off += pad
+
+    if off > PART_SIZE:
+        raise RuntimeError(f"assets image {off} bytes exceeds res partition {PART_SIZE}")
 
     img = bytearray()
     img += struct.pack("<IIII", MAGIC, VERSION, len(assets), 0)

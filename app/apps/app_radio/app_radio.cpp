@@ -12,6 +12,7 @@
  * esp_wifi_set_ps 在播放链路里疑似崩溃源(2026-10-26 "连接中"即重启)。
  */
 #include "app_radio.h"
+#include "../utils/cbin_fonts.h"
 #ifdef PLATFORM_BUILD_WEB
 #include "web_media.h"   // platforms/web/hal (仅 web 构建在 include 路径)
 #endif
@@ -42,11 +43,9 @@
 #include <freertos/task.h>
 #include "../utils/assets/assets_partition.h"
 
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 static const lv_font_t* zh_font_lg()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 static const lv_font_t* zh_font_md()

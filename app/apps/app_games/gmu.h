@@ -7,6 +7,7 @@
  * cbin 30px 全字库 + res 分区 20px; 桌面/网页端 puhui 20 兜底)。
  */
 #include <lvgl.h>
+#include "../utils/cbin_fonts.h"
 #include <cstdint>
 #include <cstdlib>
 #include <chrono>
@@ -20,8 +21,6 @@ extern "C" const lv_font_t font_puhui_20_4;
 #include <esp_timer.h>
 #include <cbin_font.h>
 #include "../utils/assets/assets_partition.h"
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 #endif
 
 namespace gmu {
@@ -34,7 +33,7 @@ inline const lv_font_t* zh30()
 #elif defined(PLATFORM_BUILD_WEB)
     return webui::font_30();
 #else
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 #endif
 }
@@ -63,7 +62,7 @@ inline const lv_font_t* zh24()
     static lv_font_t* f = []() -> lv_font_t* {
         const uint8_t* p = assets_part::find("font_zh_24");
         return p ? cbin_font_create(const_cast<uint8_t*>(p))
-                 : cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+                 : cbin_fonts::zh30();
     }();
     return f;
 #endif

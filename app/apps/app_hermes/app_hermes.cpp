@@ -11,6 +11,7 @@
  *   - mclog 统一用 fmt {} 占位符; 弹窗关闭走 lv_obj_delete_async 防回调自删崩溃。
  */
 #include "app_hermes.h"
+#include "../utils/cbin_fonts.h"
 #include "hermes_crypto.h"
 #include "hermes_ws.h"
 #include "../utils/psram_json.h"
@@ -60,19 +61,15 @@ static constexpr uint32_t    kGuardMs       = 600;          // prompt/choice 0.6
 #ifndef PLATFORM_BUILD_DESKTOP
 static const lv_font_t* zh_font_lg()
 {
-    extern const uint8_t font_puhui_common_30_4_bin_start[]
-        asm("_binary_font_puhui_common_30_4_bin_start");
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 static const lv_font_t* zh_font_md()
 {
-    extern const uint8_t font_puhui_common_30_4_bin_start[]
-        asm("_binary_font_puhui_common_30_4_bin_start");
     static lv_font_t* f = []() -> lv_font_t* {
         const uint8_t* p = assets_part::find("font_zh_24");
         return p ? cbin_font_create(const_cast<uint8_t*>(p))
-                 : cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+                 : cbin_fonts::zh30();
     }();
     return f;
 }

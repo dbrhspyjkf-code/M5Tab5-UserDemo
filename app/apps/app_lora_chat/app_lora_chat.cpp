@@ -1,4 +1,5 @@
 #include "app_lora_chat.h"
+#include "../utils/cbin_fonts.h"
 #include "../utils/theme/theme.h"
 #include "../app_email_led/app_email_led.h"
 #include <hal/hal.h>
@@ -23,10 +24,8 @@ static const char* TAG = "app-lora-chat";
 const lv_font_t* AppLoraChat::_font()
 {
 #ifndef PLATFORM_BUILD_DESKTOP
-    extern const uint8_t font_puhui_common_30_4_bin_start[]
-        asm("_binary_font_puhui_common_30_4_bin_start");
     static lv_font_t* f = nullptr;
-    if (!f) f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    if (!f) f = cbin_fonts::zh30();
     return f;
 #else
     return &font_puhui_20_4;

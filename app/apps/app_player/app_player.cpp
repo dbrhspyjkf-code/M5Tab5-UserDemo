@@ -3,6 +3,7 @@
  * HA 配置与 app_ha 同源: NVS ha_host + ha_weather::token()。
  */
 #include "app_player.h"
+#include "../utils/cbin_fonts.h"
 #include "../utils/theme/theme.h"
 #include <hal/hal.h>
 #include <nlohmann/json.hpp>
@@ -40,11 +41,9 @@ static std::string url_encode(const std::string& s)
 #include <esp_http_client.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 static const lv_font_t* zh_font_lg()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 static const lv_font_t* zh_font_md()
@@ -53,7 +52,7 @@ static const lv_font_t* zh_font_md()
     static lv_font_t* f = []() -> lv_font_t* {
         const uint8_t* p = assets_part::find("font_zh_24");
         return p ? cbin_font_create(const_cast<uint8_t*>(p))
-                 : cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+                 : cbin_fonts::zh30();
     }();
     return f;
 }

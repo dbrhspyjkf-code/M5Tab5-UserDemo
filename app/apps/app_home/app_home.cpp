@@ -1,4 +1,5 @@
 #include "app_home.h"
+#include "../utils/cbin_fonts.h"
 #include <mooncake.h>
 #include <mooncake_log.h>
 #include <smooth_lvgl.h>
@@ -52,19 +53,18 @@ static const lv_font_t* zh_font_md() { return webui::font_24(); }
 static const lv_font_t* zh_font_sm() { return webui::font_20(); }
 #else
 #include <cbin_font.h>
-extern const uint8_t font_puhui_common_30_4_bin_start[]
-    asm("_binary_font_puhui_common_30_4_bin_start");
 // 2026-10-31 分层终版 (用户确认): 主页基准视觉 = 小智对话 30px——
-//   lg = 内嵌 30px, 无缩放标签直用 (状态栏/每日一句/弹窗);
+//   lg = 30px (2026-12-28 起由内嵌改 res 分区 font_zh_30, 见 utils/cbin_fonts.h),
+//        无缩放标签直用 (状态栏/每日一句/弹窗);
 //   md = res font_zh_24 (24px), 专供带 1.25x transform 的标签 (hero 日期/
 //        农历/天气/主页按钮): 24×1.25 = 30px 视觉, 缩放架构不动;
 //   sm = res font_zh_20 (20px), 右列密集卡 + IPO + 天气弹窗正文:
 //        20×1.25 = 25px 视觉 (历史观感, 密排不溢出)。
-// res 异常一律回退内嵌 30px。此前 97bf27d 曾把三档全指 res font_zh_20,
+// res 异常一律回退 30px。此前 97bf27d 曾把三档全指 res font_zh_20,
 // 首刷后全主页缩成 20px (用户实锤"没变大"), 勿再合并档位。
 static const lv_font_t* zh_font_lg()
 {
-    static lv_font_t* f = cbin_font_create((uint8_t*)font_puhui_common_30_4_bin_start);
+    static lv_font_t* f = cbin_fonts::zh30();
     return f;
 }
 static const lv_font_t* zh_font_md()
