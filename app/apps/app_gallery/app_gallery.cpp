@@ -91,7 +91,6 @@ struct GlSwipeCtx {
     AppGallery* app;
     std::weak_ptr<bool> alive;
     int press_x = -1, press_y = -1;
-    int scroll_at_press = 0;
     bool viewer_at_press = false;
 };
 }  // namespace
@@ -229,6 +228,19 @@ void AppGallery::_buildUi()
     lv_obj_set_style_text_font(title, zh30(), 0);
     lv_obj_set_style_text_color(title, lv_color_hex(theme::cur().text_hi), 0);
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, 24, 14);
+    // 点标题退出回工具页 (2026-12-29 用户指定); 异步执行, 不在事件派发中切屏
+    lv_obj_add_flag(title, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(title, [](lv_event_t* e) {
+        auto* self = static_cast<AppGallery*>(lv_event_get_user_data(e));
+        auto* defer = new GlSwipeCtx{self, self->_alive, 0, 0, false};
+        lv_async_call([](void* u) {
+            auto* c = static_cast<GlSwipeCtx*>(u);
+            auto a = c->alive.lock();
+            if (a && *a && c->app->_scr && lv_screen_active() == c->app->_scr)
+                c->app->_requestExitOnce();
+            delete c;
+        }, defer);
+    }, LV_EVENT_CLICKED, this);
 
     _status_lbl = lv_label_create(_scr);
     lv_label_set_text(_status_lbl, "加载中...");
@@ -246,8 +258,7 @@ void AppGallery::_buildUi()
     lv_obj_set_style_pad_all(_scroll, 0, 0);
     lv_obj_set_scroll_dir(_scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(_scroll, LV_SCROLLBAR_MODE_ACTIVE);
-    // 关橡皮筋 (app_lora_chat 同款): 照片少时内容比容器短, 弹性拖动会让
-    // scroll_y 位移 >10px, 底缘上拨被误判成滚动而不退出 (2026-11-02 真机实锤)
+    // 关橡皮筋 (app_lora_chat 同款): 照片少时内容比容器短, 关掉避免拖动出现弹性回弹
     lv_obj_clear_flag(_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
 
     _sizer = lv_obj_create(_scroll);
@@ -1044,7 +1055,6 @@ void AppGallery::_installSwipeGesture()
                 ctx->press_x = p.x;
                 ctx->press_y = p.y;
                 ctx->viewer_at_press = app->_viewer != nullptr;
-                ctx->scroll_at_press = app->_scroll ? lv_obj_get_scroll_y(app->_scroll) : 0;
                 return;
             }
             bool hit = false;
@@ -1056,10 +1066,9 @@ void AppGallery::_installSwipeGesture()
                 hit = ctx->press_y > 650 && dy < -120 && abs(dy) > abs(dx) * 2;
             }
             if (!hit) return;
-            // 网格滚动中的上拨不算退出 (app_lottery 同款: 滚动位移 >10px)
-            if (!ctx->viewer_at_press && app->_scroll &&
-                abs((int)lv_obj_get_scroll_y(app->_scroll) - ctx->scroll_at_press) > 10) return;
-            auto* defer = new GlSwipeCtx{app, ctx->alive, 0, 0, 0, ctx->viewer_at_press};
+            // 网格页滚动中也认上拨退出 (2026-12-29 用户指定: 照片多时列表滚动会吃掉
+            // 上拨, 只能滚到列表末尾才退得出去; 对齐 app_news/app_calendar 无滚动守卫)
+            auto* defer = new GlSwipeCtx{app, ctx->alive, 0, 0, ctx->viewer_at_press};
             lv_async_call([](void* u) {
                 auto* c = static_cast<GlSwipeCtx*>(u);
                 auto a = c->alive.lock();
