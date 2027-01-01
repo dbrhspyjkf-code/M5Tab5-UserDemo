@@ -20,6 +20,7 @@
 #include "../utils/theme/theme.h"
 #include "../utils/news/news_feeds.h"
 #include "../utils/news/news_rss.h"
+#include "../utils/news/news_em.h"       // 东方财富 7x24 快讯直连 (新闻卡页 1, 2026-01-01)
 #include "../utils/power_scheduler.h"
 #include "../utils/notes_account/notes_account_panel.h"
 #include "ipo_direct.h"          // 新股申购直连东财 (去 OrangePi)
@@ -627,9 +628,40 @@ void AppHome::onOpen()
         // 同款全局 indev 设置): 开当前条目详情弹窗。SHORT_CLICKED 只在未长按的
         // 抬起时发送 (lv_indev.c: long_pr_sent==0 才发), 与长按天然互斥
         lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        _news_card = card;
+        // 右上角两枚页码圆点 (2027-01-01 新闻卡两页: 0=RSS 1=东财 7x24, oneapp 同款):
+        // IGNORE_LAYOUT 让 flex 列布局不排它们, 位置自定; 不可点击 → 触摸落到卡上
+        for (auto& dot : _news_dots) {
+            dot = lv_obj_create(card);
+            lv_obj_remove_style_all(dot);
+            lv_obj_set_size(dot, 8, 8);
+            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+            lv_obj_add_flag(dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
+            lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+        }
+        lv_obj_align(_news_dots[0], LV_ALIGN_TOP_RIGHT, -22, 8);
+        lv_obj_align(_news_dots[1], LV_ALIGN_TOP_RIGHT, -10, 8);
+        _newsApplyDots();
+        // 左右拨动切页 (手势判定与 app_news 同款 LV_EVENT_GESTURE; 横向非滚动方向,
+        // 容器只竖滚, scroll_obj 保持空 → 抬起仍会发 SHORT_CLICKED, 用 _news_swiped 吞掉)
         lv_obj_add_event_cb(card, [](lv_event_t* e) {
-            static_cast<AppHome*>(lv_event_get_user_data(e))
-                ->_carouselNext(lv_event_get_current_target_obj(e));
+            auto* self = static_cast<AppHome*>(lv_event_get_user_data(e));
+            lv_indev_t* indev = lv_indev_active();
+            if (!indev) return;
+            const lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+            if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) return;
+            self->_news_swiped = true;
+            self->_newsPageSet(1 - self->_news_page);
+        }, LV_EVENT_GESTURE, this);
+        lv_obj_add_event_cb(card, [](lv_event_t* e) {
+            static_cast<AppHome*>(lv_event_get_user_data(e))->_news_swiped = false;   // 新手势重置
+        }, LV_EVENT_PRESSED, this);
+        lv_obj_add_event_cb(card, [](lv_event_t* e) {
+            auto* self = static_cast<AppHome*>(lv_event_get_user_data(e));
+            if (self->_news_swiped) { self->_news_swiped = false; return; }   // 拨动的收尾 click
+            self->_carouselNext(lv_event_get_current_target_obj(e));
         }, LV_EVENT_SHORT_CLICKED, this);
         lv_obj_add_event_cb(card, [](lv_event_t* e) {
             static_cast<AppHome*>(lv_event_get_user_data(e))->_openNewsDialog();
@@ -721,15 +753,21 @@ void AppHome::onRunning()
     // 轮播: AI 新闻每 10s 推进 (长按卡=手动下一条); 首次立即应用;
     // 新闻数据常晚于首帧到达 (worker 串行拉 6 个端点) → 卡还挂着 "--" 时
     // 数据一到就上屏, 不空等第一个 10s
+    int cur_n = 0;   // 当前页条目数 (页 0=RSS 轮播 / 页 1=东财 7x24)
+    {
+        std::lock_guard<std::mutex> lk(_dash_mutex);
+        cur_n = _news_page ? (int)_em_items.size() : (int)_carousel.size();
+    }
     if (_car_ms == 0) {
         _car_ms = now;
         _applyCarousel();
-    } else if (now - _car_ms >= 10000 && _carousel.size() > 1) {
+    } else if (now - _car_ms >= 10000 && cur_n > 1) {
         _carouselNext(nullptr);
-    } else if (!_carousel.empty() && _dash_sent_en
+    } else if (cur_n && _dash_sent_en
                && lv_label_get_text(_dash_sent_en)[0] == '-') {
         _applyCarousel();
     }
+    if (_news_page && _em_dirty.exchange(false)) _applyCarousel();   // 东财数据到达 → 立即上屏
 
     // Clock
     time_t t = time(nullptr);
@@ -855,6 +893,7 @@ void AppHome::onRunning()
     if (home_visible && (_last_dash_ms == 0 || now - _last_dash_ms > 60 * 1000)) {
         _last_dash_ms = now;
         _fetch_dashboard();
+        _fetchEm();   // 东财 7x24 (新闻卡页 1) 随 60s 仪表轮询续缓存 (内部 90s TTL)
     }
     {
         std::lock_guard<std::mutex> lk(_dash_mutex);
@@ -1067,12 +1106,63 @@ void AppHome::_applyCarousel()
     // 同步块会把 label 拉回数据源, 只写 label 会在 1s 内被打回原条目
     // (2026-10-29 "轮播不切/长按松手弹回"真因)
     std::lock_guard<std::mutex> lk(_dash_mutex);
+    if (_news_page) {   // 页 1: 东财 7x24 (前缀即页名, 与页 0「【分类】标题」同款读法)
+        if (_em_items.empty()) {
+            _dash_sent_en_txt = _em_tried ? "【东方财富 7x24】快讯暂不可用" : "【东方财富 7x24】快讯加载中…";
+            return;
+        }
+        if (_em_idx >= (int)_em_items.size()) _em_idx = 0;
+        _dash_sent_en_txt = std::string("【") + news_em::CAT + "】" + _em_items[_em_idx].title;
+        return;
+    }
     if (_carousel.empty()) return;
     if (_car_idx >= (int)_carousel.size()) _car_idx = 0;
     const CarItem& it = _carousel[_car_idx];
     _dash_sent_en_txt = "【" + it.cat + "】" + it.title;   // 日期副行已移除 (2026-10-31)
 }
 
+void AppHome::_newsApplyDots()
+{
+    const theme::Palette& th = theme::cur();
+    for (int i = 0; i < 2; i++) {
+        if (!_news_dots[i]) continue;
+        lv_obj_set_style_bg_color(_news_dots[i], lv_color_hex(i == _news_page ? th.accent : th.border), 0);
+    }
+}
+
+void AppHome::_newsPageSet(int page)
+{
+    if (page == _news_page) return;
+    _news_page = page;
+    _car_ms = GetHAL()->millis();   // 新页从满 10s 起算
+    _newsApplyDots();
+    _applyCarousel();
+    if (page && _em_items.empty()) _fetchEm();   // 首次拨到东财页还没数据 → 立即拉 (内部有 TTL 去重)
+}
+
+// 东财 7x24 拉取 (worker 只写 _em_items/_em_date + 置 _em_dirty, onRunning 应用 —
+// 与 _fetch_dashboard 同模式)。在途去重; news_em::items() 自带 90s TTL 与失败退避。
+void AppHome::_fetchEm()
+{
+    static std::atomic<bool> s_busy{false};
+    if (s_busy.exchange(true)) return;
+    GetHAL()->tryRunDetached([this]() {
+        auto v = news_em::items();
+        {
+            std::lock_guard<std::mutex> lk(_dash_mutex);
+            if (!v.empty()) {
+                _em_items.clear();
+                _em_items.reserve(v.size());
+                for (auto& x : v) _em_items.push_back({news_em::CAT, x.t, x.d, x.ts});
+                _em_date = news_rss::now_bj();
+                if (_em_idx >= (int)_em_items.size()) _em_idx = 0;
+            }
+            _em_tried = true;
+        }
+        _em_dirty = true;
+        s_busy = false;
+    });
+}
 void AppHome::_sentenceNext()
 {
     // hero 每日一句长按: offset+1, 从本地 DB 取下一句 (2026-11-15 去 OrangePi).
@@ -1142,12 +1232,17 @@ void AppHome::_carouselNext(lv_obj_t* card)
         }, 160, ring);
     }
 
-    // 推进轮播下一条 + 重置 10s 定时
+    // 推进轮播下一条 + 重置 10s 定时 (按当前页: 页 0 RSS / 页 1 东财, 下标各走各的)
     _car_ms = GetHAL()->millis();
     {
         std::lock_guard<std::mutex> lk(_dash_mutex);
-        if (_carousel.empty()) return;
-        _car_idx = (_car_idx + 1) % (int)_carousel.size();
+        if (_news_page) {
+            if (_em_items.empty()) return;
+            _em_idx = (_em_idx + 1) % (int)_em_items.size();
+        } else {
+            if (_carousel.empty()) return;
+            _car_idx = (_car_idx + 1) % (int)_carousel.size();
+        }
     }
     _applyCarousel();
 }
@@ -1161,11 +1256,19 @@ void AppHome::_openNewsDialog()
     std::string cat, title, desc, date;
     {
         std::lock_guard<std::mutex> lk(_dash_mutex);
-        if (_carousel.empty()) return;
-        if (_car_idx >= (int)_carousel.size()) _car_idx = 0;
-        const CarItem& it = _carousel[_car_idx];
-        cat = it.cat; title = it.title; desc = it.desc;
-        date = _news_date;
+        if (_news_page) {   // 页 1: 东财 7x24 条目, meta 行优先单条发稿时间
+            if (_em_items.empty()) return;
+            if (_em_idx >= (int)_em_items.size()) _em_idx = 0;
+            const CarItem& it = _em_items[_em_idx];
+            cat = it.cat; title = it.title; desc = it.desc;
+            date = it.ts.empty() ? _em_date : it.ts;
+        } else {
+            if (_carousel.empty()) return;
+            if (_car_idx >= (int)_carousel.size()) _car_idx = 0;
+            const CarItem& it = _carousel[_car_idx];
+            cat = it.cat; title = it.title; desc = it.desc;
+            date = _news_date;
+        }
     }
 
     lv_obj_t* card = _openModal(620, 500, cat.c_str());
@@ -1297,7 +1400,7 @@ void AppHome::_fetch_dashboard()
             if (auto j = pick(news_rss::fetchAllJson()); !j.is_null()
                 && j.contains("feeds") && j["feeds"].is_object()) {
                 for (auto& it : newsfeed::interleave(j["feeds"], vis_srcs, 48))
-                    news.push_back({it.cat, it.title, it.desc});
+                    news.push_back({it.cat, it.title, it.desc, ""});   // ts 留空: RSS 条目无单条时间, 弹窗回落整源 fetched
                 news_date = j.value("fetched", std::string());
                 if (!news.empty()) s_news_ms.store(wnow);
             }

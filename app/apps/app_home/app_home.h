@@ -158,8 +158,9 @@ private:
     std::string _hero_sent_en_txt, _hero_sent_cn_txt;  // hero 每日一句 (独立于轮播数据源)
     // 轮播: 新闻多源条目 (2026-11-05 起 /news/feeds 按设置选源轮转交错,
     // 默认 {"ai"} 与旧 /news/ai 纯 AI 行为一致; guarded by _dash_mutex)
-    // cat/title/desc 三字段供轮播行与长按详情弹窗共用
-    struct CarItem { std::string cat, title, desc; };
+    // cat/title/desc 三字段供轮播行与长按详情弹窗共用; ts = 单条发稿时间 (仅东财页有,
+    // RSS 条目为空 → 弹窗 meta 行回落整源 fetched 时间)
+    struct CarItem { std::string cat, title, desc, ts; };
     std::vector<CarItem> _carousel, _news_items;
     std::string _news_date;              // 数据源 fetched ("MM-DD HH:MM", 弹窗 meta 行)
     int      _car_idx = 0;
@@ -167,6 +168,20 @@ private:
     std::atomic<bool> _news_dirty{false};   // 新闻 app 改源 → 轮播立即重拉 (设置弹窗 chips 已撤)
     std::string _ipo_txt = "\x01";     // \x01=未拉取哨兵 (空串=确认无新股)
     int _sent_offset = 0;   // 每日一句偏移 (点击换句累计, 轮询沿用)
+
+    // 新闻卡第二页 (2027-01-01, oneapp 主页卡同款): _news_page 0=RSS 轮播 (原行为,
+    // 默认页) / 1=东方财富 7x24 快讯 (news_em 直连, 90s 缓存)。卡上左右拨动切页
+    // (LVGL 手势, 收尾 click 由 _news_swiped 吞掉); 短按推进当前页下一条; 长按详情
+    // 弹窗显示当前页条目; 10s 轮换按页各走各下标。右上角两枚圆点 = 页码。
+    int                 _news_page    = 0;
+    int                 _em_idx       = 0;
+    bool                _em_tried     = false;   // 首次抓取已尝试 (区分「加载中」/「暂不可用」)
+    std::atomic<bool>   _em_dirty{false};        // worker 写入 _em_items 后置位 → onRunning 重应用
+    std::vector<CarItem> _em_items;              // guarded by _dash_mutex
+    std::string         _em_date;                // 东财最近成功抓取时间 ("MM-dd HH:MM")
+    lv_obj_t*           _news_card = nullptr;
+    lv_obj_t*           _news_dots[2] = {nullptr, nullptr};
+    bool                _news_swiped = false;
 
     struct OpiModule { lv_obj_t* val = nullptr; lv_obj_t* bar = nullptr; };
     OpiModule  _opi_mod[3] = {};    // CPU / 内存 / 交换 (2026-12-15 负载/磁盘移除)
@@ -186,9 +201,12 @@ private:
     OpiData    _opi;                  // guarded by _dash_mutex
     std::mutex  _dash_mutex;
     void _fetch_dashboard();
-    void _carouselNext(lv_obj_t* card);   // 轮播: 闪环 + 推进下一条 (短按/定时)
+    void _carouselNext(lv_obj_t* card);   // 轮播: 闪环 + 推进下一条 (短按/定时; 按当前页)
     void _applyCarousel();                // 当前轮播条目 → 卡片标签 (LVGL 线程)
     void _openNewsDialog();               // 新闻卡长按: 当前条目详情弹窗 (car-dash 同款)
+    void _newsPageSet(int page);          // 新闻卡切页: 圆点 + 重应用文字 (拨动/入口)
+    void _newsApplyDots();                // 圆点配色随 _news_page (LVGL 线程)
+    void _fetchEm();                      // 东财 7x24 worker (60s 轮询/首切页触发; 在途去重)
     void _sentenceNext();                 // hero 每日一句: offset+1 轻量重拉 (长按)
     void _layoutHeroSentence();           // hero 每日一句落位: 长句下移避让天气图标 (放得下才移)
     void _updateOpiWidgets();  // 把 _opi 刷进右缘 OPi 卡; 调用方需已持有 _dash_mutex
