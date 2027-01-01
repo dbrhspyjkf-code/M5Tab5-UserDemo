@@ -10,10 +10,10 @@
     **首版用 `LV_EVENT_GESTURE` 实锤无效（阿皮报「左右拨动无效」）**，根因在 `lv_indev.c`：`indev_gesture()` 开头 `if(scroll_obj) return;`——卡在竖滚容器里，手指稍带竖向分量（>scroll_limit 10px）容器就 claim 按压，GESTURE 永远不发；且 `gesture_sum` 在速度低于 `gesture_min_velocity` 时清零，慢拨也累积不到 50px 阈值。`LV_EVENT_RELEASED` 在滚动 claim 后仍发给 act_obj，故位移判定稳（app_news 的「第二轨」同款）。SHORT_CLICKED 只在未被 claim 时发且晚于 RELEASED → `_news_swiped` 吞掉收尾 click；长按已开弹窗（`_modal`）时不切。
     右上角两枚 8px 圆点 = 页码（`LV_OBJ_FLAG_IGNORE_LAYOUT` 不被 flex 排，不可点击，当前页 `theme accent`）。
   - 短按推进当前页下一条（闪环照旧）；长按详情弹窗显示当前页条目（东财条目 meta 行用单条发稿时间 `ts`，`CarItem` 加了第 4 字段，RSS 条目留空回落整源 fetched）；10s 轮换按页各走各下标；东财数据到达由 `_em_dirty` 触发立即上屏；拉取随 60s 仪表轮询（`_fetchEm`，在途去重），首切到页 1 且无数据时立即拉。
-  - 页 1 文案：「【东方财富 7x24】标题」；无数据占位「快讯加载中…」/ 首次失败后「快讯暂不可用」。
+  - 页 1 文案：「【东财】标题」（`news_em::CAT`，详情弹窗标题同；2027-01-01 23:40 阿皮要求由「东方财富 7x24」改短，只动常量 + 占位两串，其余出现处均为代码注释）；无数据占位「【东财】快讯加载中…」/ 首次失败后「【东财】快讯暂不可用」。
 - **关键坑**：东财 WAF 见**外站 Referer 直接回 567 挑战页**（无 CORS 头；oneapp 侧六组对照实锤）。设备端 `esp_http_client` 默认不发 Referer，只给 UA 即可（与 `ipo_direct.h` 带同站 Referer 的做法等价安全）。
 - **验证**：`idf.py build`（IDF 5.5.2 / esp32p4）通过，改动文件零警告（首编两处错已修：`lv_obj_clear_flag` 只收单个 flag；`const char[] + const char*` 不能相加；`lv_indev_get_point` 本版返回 void）。
-  两次 `app-flash`（23:17 首版 / 23:31 手势修复版）写 ~6.14MB 校验通过、硬复位；串口（`/tmp/radio-watch.log`）：`[app-home] on open` → `[newsem] fetched 50 items`，无 panic/abort，SystemInfo free sram ~75–77K 稳定（刷前旧固件 16.7h 运行后 63.1K）。
+  三次 `app-flash`（23:17 首版 / 23:31 手势修复版 / 23:40 标签改「东财」版）写 ~6.14MB 校验通过、硬复位；串口（`/tmp/radio-watch.log`）：`[app-home] on open` → `[newsem] fetched 50 items`，无 panic/abort，SystemInfo free sram 首版 ~75–77K 稳定（刷前旧固件 16.7h 运行后 63.1K）；标签版启动 17s 瞬时 67.6K 后 26/36/46s 回到 73.1/73.3/73.5K（仅改短字符串常量，无内存逻辑变化）。
 - **待办/注意点**：①屏上复测：左右拨动切页、圆点变色、页 1 轮播/短按/长按详情、切回页 0；刷机后若白屏按 EN（下文既有坑）。②`app_news` 新闻 App 的源页签未加东财（本次只改主页卡，与 oneapp 范围一致）。③构建命令：`IDF_PATH=~/esp-idf-v5.5.2 IDF_PYTHON_ENV_PATH=~/.espressif/python_env/idf5.5_py3.14_env ESP_IDF_VERSION=v5.5.2` + `source export.sh`，工程 `platforms/tab5`。④刷前 `kill` 了串口 logger（pid 2215）和另一会话的读口进程（33786），刷后已重启 `python3 /tmp/tab5_serial_log.py`。
 
 ---

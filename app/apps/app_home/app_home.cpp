@@ -1119,7 +1119,7 @@ void AppHome::_applyCarousel()
     std::lock_guard<std::mutex> lk(_dash_mutex);
     if (_news_page) {   // 页 1: 东财 7x24 (前缀即页名, 与页 0「【分类】标题」同款读法)
         if (_em_items.empty()) {
-            _dash_sent_en_txt = _em_tried ? "【东方财富 7x24】快讯暂不可用" : "【东方财富 7x24】快讯加载中…";
+            _dash_sent_en_txt = _em_tried ? "【东财】快讯暂不可用" : "【东财】快讯加载中…";
             return;
         }
         if (_em_idx >= (int)_em_items.size()) _em_idx = 0;

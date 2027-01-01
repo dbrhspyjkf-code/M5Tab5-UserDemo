@@ -25,7 +25,7 @@ inline constexpr const char* URL =
     "https://np-weblist.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=50&req_trace=";
 inline constexpr int64_t TTL_S   = 90;    // 成功缓存有效期
 inline constexpr int64_t RETRY_S = 30;    // 失败后多久再试
-inline constexpr const char* CAT  = "东方财富 7x24";
+inline constexpr const char* CAT  = "东财";   // 卡上前缀「【东财】」/ 详情弹窗标题 (2027-01-01 阿皮: 由「东方财富 7x24」改短)
 
 // 按 UTF-8 字符数截前 n 字 (标题回退用; 不切半个多字节序列)
 inline std::string utf8_head(const std::string& s, size_t n)
