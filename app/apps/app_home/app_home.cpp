@@ -644,20 +644,31 @@ void AppHome::onOpen()
         lv_obj_align(_news_dots[0], LV_ALIGN_TOP_RIGHT, -22, 8);
         lv_obj_align(_news_dots[1], LV_ALIGN_TOP_RIGHT, -10, 8);
         _newsApplyDots();
-        // 左右拨动切页 (手势判定与 app_news 同款 LV_EVENT_GESTURE; 横向非滚动方向,
-        // 容器只竖滚, scroll_obj 保持空 → 抬起仍会发 SHORT_CLICKED, 用 _news_swiped 吞掉)
+        // 左右拨动切页 —— 位移判定 (PRESSED 记起点 / RELEASED 算位移), 不用 LV_EVENT_GESTURE:
+        // ① indev_gesture 遇 scroll_obj 直接返回: 卡在竖滚容器里, 手指稍带竖向分量 (>scroll_limit 10px)
+        //   容器就 claim 了按压, GESTURE 永远不发 (2027-01-01 首版实锤「左右拨动无效」);
+        // ② gesture_sum 在速度低于 gesture_min_velocity 时清零, 慢拨也累积不到 50px 阈值。
+        // RELEASED 在滚动 claim 后仍会发给 act_obj (lv_indev_proc_release), 稳。横向为主
+        // (|dx|≥60 且 ≥2|dy|) 才切, 斜拨/竖滚不误切; SHORT_CLICKED 只在未被 claim 时发,
+        // 发了就被 _news_swiped 吞掉 (RELEASED 先于 SHORT_CLICKED)。
         lv_obj_add_event_cb(card, [](lv_event_t* e) {
             auto* self = static_cast<AppHome*>(lv_event_get_user_data(e));
+            lv_point_t p;
             lv_indev_t* indev = lv_indev_active();
-            if (!indev) return;
-            const lv_dir_t dir = lv_indev_get_gesture_dir(indev);
-            if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) return;
+            if (indev) { lv_indev_get_point(indev, &p); self->_news_press_x = p.x; self->_news_press_y = p.y; }
+            self->_news_swiped = false;   // 新手势重置
+        }, LV_EVENT_PRESSED, this);
+        lv_obj_add_event_cb(card, [](lv_event_t* e) {
+            auto* self = static_cast<AppHome*>(lv_event_get_user_data(e));
+            lv_point_t p;
+            lv_indev_t* indev = lv_indev_active();
+            if (!indev || self->_modal) return;   // 长按已开弹窗 → 不切
+            lv_indev_get_point(indev, &p);
+            const int dx = p.x - self->_news_press_x, dy = p.y - self->_news_press_y;
+            if (LV_ABS(dx) < 60 || LV_ABS(dx) < LV_ABS(dy) * 2) return;
             self->_news_swiped = true;
             self->_newsPageSet(1 - self->_news_page);
-        }, LV_EVENT_GESTURE, this);
-        lv_obj_add_event_cb(card, [](lv_event_t* e) {
-            static_cast<AppHome*>(lv_event_get_user_data(e))->_news_swiped = false;   // 新手势重置
-        }, LV_EVENT_PRESSED, this);
+        }, LV_EVENT_RELEASED, this);
         lv_obj_add_event_cb(card, [](lv_event_t* e) {
             auto* self = static_cast<AppHome*>(lv_event_get_user_data(e));
             if (self->_news_swiped) { self->_news_swiped = false; return; }   // 拨动的收尾 click

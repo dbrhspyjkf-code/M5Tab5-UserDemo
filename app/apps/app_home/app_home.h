@@ -171,8 +171,9 @@ private:
 
     // 新闻卡第二页 (2027-01-01, oneapp 主页卡同款): _news_page 0=RSS 轮播 (原行为,
     // 默认页) / 1=东方财富 7x24 快讯 (news_em 直连, 90s 缓存)。卡上左右拨动切页
-    // (LVGL 手势, 收尾 click 由 _news_swiped 吞掉); 短按推进当前页下一条; 长按详情
-    // 弹窗显示当前页条目; 10s 轮换按页各走各下标。右上角两枚圆点 = 页码。
+    // (PRESSED/RELEASED 位移判定 |dx|≥60 且 ≥2|dy| — 不用 LV_EVENT_GESTURE, 竖滚容器
+    // claim 后 GESTURE 不发; 收尾 click 由 _news_swiped 吞掉); 短按推进当前页下一条;
+    // 长按详情弹窗显示当前页条目; 10s 轮换按页各走各下标。右上角两枚圆点 = 页码。
     int                 _news_page    = 0;
     int                 _em_idx       = 0;
     bool                _em_tried     = false;   // 首次抓取已尝试 (区分「加载中」/「暂不可用」)
@@ -182,6 +183,7 @@ private:
     lv_obj_t*           _news_card = nullptr;
     lv_obj_t*           _news_dots[2] = {nullptr, nullptr};
     bool                _news_swiped = false;
+    int                 _news_press_x = 0, _news_press_y = 0;   // 卡上按压起点 (RELEASED 算横拨位移)
 
     struct OpiModule { lv_obj_t* val = nullptr; lv_obj_t* bar = nullptr; };
     OpiModule  _opi_mod[3] = {};    // CPU / 内存 / 交换 (2026-12-15 负载/磁盘移除)

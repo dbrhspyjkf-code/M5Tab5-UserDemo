@@ -6,14 +6,14 @@
 - **改动**：`app/apps/app_home/app_home.{h,cpp}` + 新增 `app/apps/utils/news/news_em.h`（分支 `web-platform`）。
   - 页 0 = 原 RSS 轮播，**行为与文字一字未动**（默认页）；页 1 = 东方财富 7x24 快讯（`news_em::items()` 设备直连
     `np-weblist.eastmoney.com/comm/web/getFastNewsList` pageSize=50，解析成与 RSS 同形条目，进程内 90s TTL 缓存，失败留旧缓存 30s 后再试）。
-  - 卡上加 `LV_EVENT_GESTURE`（与 app_news 同款 `lv_indev_get_gesture_dir`）：左/右拨都切到另一页；横向非容器滚动方向，
-    抬起仍发 SHORT_CLICKED → `_news_swiped` 吞掉收尾 click（PRESSED 时重置）。右上角两枚 8px 圆点 = 页码
-    （`LV_OBJ_FLAG_IGNORE_LAYOUT` 不被 flex 排，不可点击，当前页 `theme accent`）。
+  - 卡上左右拨动切页 —— **PRESSED 记起点 / RELEASED 算位移**（|dx|≥60 且 ≥2|dy| 才切，斜拨/竖滚不误切）。
+    **首版用 `LV_EVENT_GESTURE` 实锤无效（阿皮报「左右拨动无效」）**，根因在 `lv_indev.c`：`indev_gesture()` 开头 `if(scroll_obj) return;`——卡在竖滚容器里，手指稍带竖向分量（>scroll_limit 10px）容器就 claim 按压，GESTURE 永远不发；且 `gesture_sum` 在速度低于 `gesture_min_velocity` 时清零，慢拨也累积不到 50px 阈值。`LV_EVENT_RELEASED` 在滚动 claim 后仍发给 act_obj，故位移判定稳（app_news 的「第二轨」同款）。SHORT_CLICKED 只在未被 claim 时发且晚于 RELEASED → `_news_swiped` 吞掉收尾 click；长按已开弹窗（`_modal`）时不切。
+    右上角两枚 8px 圆点 = 页码（`LV_OBJ_FLAG_IGNORE_LAYOUT` 不被 flex 排，不可点击，当前页 `theme accent`）。
   - 短按推进当前页下一条（闪环照旧）；长按详情弹窗显示当前页条目（东财条目 meta 行用单条发稿时间 `ts`，`CarItem` 加了第 4 字段，RSS 条目留空回落整源 fetched）；10s 轮换按页各走各下标；东财数据到达由 `_em_dirty` 触发立即上屏；拉取随 60s 仪表轮询（`_fetchEm`，在途去重），首切到页 1 且无数据时立即拉。
   - 页 1 文案：「【东方财富 7x24】标题」；无数据占位「快讯加载中…」/ 首次失败后「快讯暂不可用」。
 - **关键坑**：东财 WAF 见**外站 Referer 直接回 567 挑战页**（无 CORS 头；oneapp 侧六组对照实锤）。设备端 `esp_http_client` 默认不发 Referer，只给 UA 即可（与 `ipo_direct.h` 带同站 Referer 的做法等价安全）。
-- **验证**：`idf.py build`（IDF 5.5.2 / esp32p4）通过，改动文件零警告（首编两处错已修：`lv_obj_clear_flag` 只收单个 flag；`const char[] + const char*` 不能相加）。
-  `app-flash` 写 6142416 B 校验通过、硬复位；串口（`/tmp/radio-watch.log`）：`[app-home] on open` → `[newsem] fetched 50 items`（23:17:27），无 panic/abort，SystemInfo free sram ~76.8K 稳定（刷前旧固件 16.7h 运行后 63.1K）。
+- **验证**：`idf.py build`（IDF 5.5.2 / esp32p4）通过，改动文件零警告（首编两处错已修：`lv_obj_clear_flag` 只收单个 flag；`const char[] + const char*` 不能相加；`lv_indev_get_point` 本版返回 void）。
+  两次 `app-flash`（23:17 首版 / 23:31 手势修复版）写 ~6.14MB 校验通过、硬复位；串口（`/tmp/radio-watch.log`）：`[app-home] on open` → `[newsem] fetched 50 items`，无 panic/abort，SystemInfo free sram ~75–77K 稳定（刷前旧固件 16.7h 运行后 63.1K）。
 - **待办/注意点**：①屏上复测：左右拨动切页、圆点变色、页 1 轮播/短按/长按详情、切回页 0；刷机后若白屏按 EN（下文既有坑）。②`app_news` 新闻 App 的源页签未加东财（本次只改主页卡，与 oneapp 范围一致）。③构建命令：`IDF_PATH=~/esp-idf-v5.5.2 IDF_PYTHON_ENV_PATH=~/.espressif/python_env/idf5.5_py3.14_env ESP_IDF_VERSION=v5.5.2` + `source export.sh`，工程 `platforms/tab5`。④刷前 `kill` 了串口 logger（pid 2215）和另一会话的读口进程（33786），刷后已重启 `python3 /tmp/tab5_serial_log.py`。
 
 ---
