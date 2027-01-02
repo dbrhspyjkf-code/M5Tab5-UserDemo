@@ -5,6 +5,7 @@
                                 // SPIRAM_USE_MALLOC=y, >16KB 自动落 PSRAM)
 #include "stock_market_hours.h"
 #include "../app_home/ipo_direct.h"   // 新股申购直连东财 (跑马灯段; 与主页共享 30 分钟缓存)
+#include "../utils/news/news_rss.h"   // UA 常量 (东财直连带浏览器 UA 不带 Referer)
 #include <mooncake_log.h>
 #include <hal/hal.h>
 #include <nlohmann/json.hpp>
@@ -290,7 +291,32 @@ void AppStocks::onRunning()
                 _fetchCommodAsync();
             }
         }
+        // 情绪页可见时 60s 一拉 (oneapp emoTick 同款). 收盘后数据不变, 周期拉取
+        // 只在 A 股交易时段; 盘外仅「还没拿到过/上次失败」时重试 (首次进入在
+        // _setPage 无条件拉). 榜单 15s 同规则.
+        const bool ashare_open =
+            stocks_refresh::isAshareTradingTime(std::time(nullptr));
+        if (_page == 3) {
+            if (_last_emo_ms == 0 || mono_ms() - _last_emo_ms >= EMO_INTERVAL_MS) {
+                _last_emo_ms = mono_ms();
+                if (ashare_open || _emo_fail) _fetchEmoAsync();
+            }
+        }
+        if (_page >= 4) {
+            const int k = _page - 4;
+            if (_last_rank_ms[k] == 0 || mono_ms() - _last_rank_ms[k] >= RANK_INTERVAL_MS) {
+                _last_rank_ms[k] = mono_ms();
+                if (ashare_open || (_rank_fail_mask.load() & (1 << k))) _fetchRankAsync(k);
+            }
+        }
     }
+    // 情绪/榜单 worker 完成 → UI 线程消费 (worker 已写好模型, 这里只重绘)
+    if (_emo_ready.exchange(false)) {
+        _applyEmo();
+    }
+    int rmask = _rank_ready_mask.exchange(0);
+    for (int k = 0; k < RANK_PAGE_N; k++)
+        if (rmask & (1 << k)) _applyRank(k);
     // mooncake 给每个已装 app 每轮都调 onRunning, 且 openApp(其他) 不会把本 app
     // 切到 GoClose → onClose 永不触发. 所以这里自己判断是否还在前台 (LVGL 活动屏
     // 是不是本 app 的 _scr). 一旦被切到后台 (上拨返回 / 唤醒词 / 屏保 等任何方式)
@@ -519,14 +545,17 @@ void AppStocks::_buildUi()
     lv_obj_set_style_bg_color(_scr, lv_color_hex(C_BG()), 0);
     lv_obj_clear_flag(_scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    // ── 顶栏三页签 (oneapp fin-tabs 同款: 自选股/指数/商品; 左右拨切页保留,
-    //    页签可点, 选中态 accent 底白字) ──
+    // ── 顶栏七页签 (oneapp fin-tabs 同款: 自选股/指数/商品/情绪/三榜单; 左右拨
+    //    切页保留, 页签可点, 选中态 accent 底白字; 2027-01-02 三→七页) ──
     {
-        const char* tab_names[3] = {"自选股", "指数", "商品"};
-        for (int i = 0; i < 3; i++) {
+        const char* tab_names[PAGE_N] = {"自选股", "指数", "商品",
+                                         "情绪", "涨幅榜", "跌幅榜", "成交额"};
+        constexpr int TAB_W = 160, TAB_GAP = 14;
+        const int tab_x0 = (SCREEN_W - (PAGE_N * TAB_W + (PAGE_N - 1) * TAB_GAP)) / 2;
+        for (int i = 0; i < PAGE_N; i++) {
             lv_obj_t* btn = lv_button_create(_scr);
-            lv_obj_set_size(btn, 190, 44);
-            lv_obj_set_pos(btn, 16 + i * (190 + 14), 6);
+            lv_obj_set_size(btn, TAB_W, 44);
+            lv_obj_set_pos(btn, tab_x0 + i * (TAB_W + TAB_GAP), 6);
             lv_obj_set_style_bg_color(btn, lv_color_hex(0x33363A), 0);
             lv_obj_set_style_bg_color(btn, lv_color_hex(theme::cur().accent),
                                       LV_STATE_CHECKED);
@@ -548,7 +577,8 @@ void AppStocks::_buildUi()
         }
     }
 
-    // 三页容器: 0=自选股 1=指数看板 2=大宗商品·加密货币 (左右拨切换, _setPage)
+    // 三页容器: 0=自选股 1=指数看板 2=大宗商品·加密货币 3=市场情绪 4..6=三榜单
+    // (左右拨切换, _setPage)
     _stocks_page = lv_obj_create(_scr);
     lv_obj_set_size(_stocks_page, SCREEN_W, SCREEN_H);
     lv_obj_set_pos(_stocks_page, 0, 0);
@@ -638,6 +668,8 @@ void AppStocks::_buildUi()
 
     _buildIndexPage();
     _buildCommodPage();
+    _buildEmoPage();
+    for (int k = 0; k < RANK_PAGE_N; k++) _buildRankPage(k);
     _buildTicker();   // 底部信息跑马灯 (有数据才显示)
     {
         // 桌面调试: TAB5_PAGE=1 直接落在指数页 (设备忽略, 恒 0)
@@ -766,20 +798,36 @@ void AppStocks::_setPage(int page)
         _page = page;
     }
     // 顶栏页签选中态同步 (点页签与左右拨都走这里)
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < PAGE_N; i++) {
         if (!_page_tab_btn[i]) continue;
         if (i == page) lv_obj_add_state(_page_tab_btn[i], LV_STATE_CHECKED);
         else           lv_obj_clear_state(_page_tab_btn[i], LV_STATE_CHECKED);
     }
-    if (!_scr || !_stocks_page || !_index_page || !_commod_page) return;
-    // 三页通用摆位: 每页 x = (页序 - 当前页) * SCREEN_W
+    if (!_scr || !_stocks_page || !_index_page || !_commod_page || !_emo_page) return;
+    // 七页通用摆位: 每页 x = (页序 - 当前页) * SCREEN_W
     lv_obj_set_pos(_stocks_page, (0 - page) * SCREEN_W, 0);
     lv_obj_set_pos(_index_page,  (1 - page) * SCREEN_W, 0);
     lv_obj_set_pos(_commod_page, (2 - page) * SCREEN_W, 0);
+    lv_obj_set_pos(_emo_page,    (3 - page) * SCREEN_W, 0);
+    for (int k = 0; k < RANK_PAGE_N; k++)
+        lv_obj_set_pos(_rank_page[k], (4 + k - page) * SCREEN_W, 0);
     // 指数页第一次进入时拉一次
     if (page == 1 && _last_index_ms == 0) _fetchIndicesAsync();
     // 商品页第一次进入时拉一次
     if (page == 2 && _last_commod_ms == 0) _fetchCommodAsync();
+    // 情绪页: 先秒显缓存, 过期才拉 (oneapp emoEnsure 同款)
+    if (page == 3) {
+        _applyEmo();
+        if (_last_emo_ms == 0 || mono_ms() - _last_emo_ms >= EMO_INTERVAL_MS)
+            _fetchEmoAsync();
+    }
+    // 榜单页: 先秒显缓存, 过期才拉 (oneapp rankEnsure 同款)
+    if (page >= 4) {
+        const int k = page - 4;
+        _applyRank(k);
+        if (_last_rank_ms[k] == 0 || mono_ms() - _last_rank_ms[k] >= RANK_INTERVAL_MS)
+            _fetchRankAsync(k);
+    }
 }
 
 // GBK → UTF-8 这里不需要: qt.gtimg 返回的字段只取数字, 名字用本地 kIndices 表
@@ -906,6 +954,737 @@ void AppStocks::_applyIndices()
 void AppStocks::_fetchIndicesAsync()
 {
     GetHAL()->tryRunDetached([this]() { _indexFetchWorker(); });
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+//  市场情绪页 + 榜单三页 (2027-01-02 对齐 oneapp 情绪/涨幅/跌幅/成交额榜)
+//  ═ 情绪: 口径照搬 Vernier emotion_snapshot (oneapp emoCalc 逐行同源) ——
+//    情绪分 = 35% 热度 + 40% 赚钱效应 + 25% 结构 − 25% 跌停压力 (0-100).
+//    输入 = 东财四池 (涨停/炸板/跌停/昨日涨停, push2ex 直连; 节假日自动回落
+//    最近交易日 qdate) + 沪深涨跌家数 (push2 ulist 本网络被 TCP 级封禁 →
+//    data 选股列表全市场 1000/页自数, oneapp 同源回落路).
+//  ═ 榜单: 东财选股列表按 CHANGE_RATE/DEAL_AMOUNT 排序直取前 20, 全 A 口径
+//    (含风险警示板/北交所). 设备原生 HTTP 无 CORS → data.eastmoney.com 直连
+//    (oneapp 浏览器跨域才需网关臂). 点卡开走势图 (qt 码, 与自选/指数同链路).
+//  请求头同 news_em 实锤: 带浏览器 UA, 不带 Referer (东财 WAF 见外站 Referer
+//  回 567 挑战页; esp_http_client 默认不发 Referer).
+// ════════════════════════════════════════════════════════════════════════════
+namespace {
+
+// 东财四池公共查询串 (oneapp EMO_POOL_Q 同参; 缺 date 东财回 rc:102)
+constexpr const char* kEmoPoolQ =
+    "ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=500&date=";
+// 涨停 / 炸板 / 跌停 / 昨日涨停 (接口名与排序 oneapp EMO_POOLS 同款; : 编码 %3A)
+constexpr const char* kEmoPoolFn[4] = {
+    "getTopicZTPool", "getTopicZBPool", "getTopicDTPool", "getYesterdayZTPool",
+};
+constexpr const char* kEmoPoolSort[4] = {
+    "fbt%3Aasc", "fbt%3Aasc", "fund%3Aasc", "zs%3Adesc",
+};
+// 全 A 板过滤 (含风险警示板/北交所; oneapp EMO_XG_FILTER 同口径, URL 编码字面量)
+constexpr const char* kXgFilter =
+    "MARKET%20in%20(%22%E4%B8%8A%E4%BA%A4%E6%89%80%E4%B8%BB%E6%9D%BF%22,"
+    "%22%E6%B7%B1%E4%BA%A4%E6%89%80%E4%B8%BB%E6%9D%BF%22,"
+    "%22%E6%B7%B1%E4%BA%A4%E6%89%80%E5%88%9B%E4%B8%9A%E6%9D%BF%22,"
+    "%22%E4%B8%8A%E4%BA%A4%E6%89%80%E7%A7%91%E5%88%9B%E6%9D%BF%22,"
+    "%22%E5%8C%97%E4%BA%AC%E8%AF%81%E5%88%B8%E4%BA%A4%E6%98%93%E6%89%80%22,"
+    "%22%E4%B8%8A%E4%BA%A4%E6%89%80%E9%A3%8E%E9%99%A9%E8%AD%A6%E7%A4%BA%E6%9D%BF%22,"
+    "%22%E6%B7%B1%E4%BA%A4%E6%89%80%E9%A3%8E%E9%99%A9%E8%AD%A6%E7%A4%BA%E6%9D%BF%22)";
+constexpr const char* kXgListBase =
+    "https://data.eastmoney.com/dataapi/xuangu/list?source=SELECT_SECURITIES"
+    "&client=WEB&hyversion=v2";
+// 东财 JSON 请求头 (news_em 同款: 浏览器 UA, 不带 Referer)
+std::vector<std::pair<std::string, std::string>> em_headers()
+{
+    return {{"User-Agent", news_rss::UA},
+            {"Accept", "application/json, text/plain, */*"}};
+}
+// PsramJson 安全取数: 字段缺/null/类型不符一律给默认 (value() 撞 null 字段
+// 抛 type_error 302, app_home dashboard worker 实锤过)
+double jnum(const PsramJson& o, const char* k)
+{
+    auto it = o.find(k);
+    if (it == o.end() || !it->is_number()) return 0.0;
+    return it->get<double>();
+}
+std::string jstr(const PsramJson& o, const char* k)
+{
+    auto it = o.find(k);
+    if (it == o.end() || !it->is_string()) return {};
+    return it->get<std::string>();
+}
+
+}  // namespace
+
+// ── 情绪页 UI (固定一屏不滚动: 总分卡 212 + 四指标卡 190 + 状态行, 604 视口) ──
+void AppStocks::_buildEmoPage()
+{
+    _emo_page = lv_obj_create(_scr);
+    lv_obj_set_size(_emo_page, SCREEN_W, SCREEN_H);
+    lv_obj_set_pos(_emo_page, 3 * SCREEN_W, 0);   // 右侧第 4 页待命
+    lv_obj_set_style_bg_opa(_emo_page, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(_emo_page, 0, 0);
+    lv_obj_set_style_pad_all(_emo_page, 0, 0);
+    lv_obj_clear_flag(_emo_page, LV_OBJ_FLAG_SCROLLABLE);
+
+    // 总分卡 (情绪分 + 看多措辞 + 阶段 + 涨跌家数三段条 + 元信息行)
+    lv_obj_t* card = lv_obj_create(_emo_page);
+    lv_obj_set_size(card, SCREEN_W - 64, 212);
+    lv_obj_set_pos(card, 32, 8);
+    lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
+    lv_obj_set_style_radius(card, 18, 0);
+    lv_obj_set_style_border_width(card, 0, 0);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    _emo_score_lbl = lv_label_create(card);
+    lv_label_set_text(_emo_score_lbl, "--");
+    lv_obj_set_style_text_font(_emo_score_lbl, &lv_font_montserrat_42, 0);
+    lv_obj_set_style_text_color(_emo_score_lbl, lv_color_hex(C_DIM()), 0);
+    lv_obj_align(_emo_score_lbl, LV_ALIGN_TOP_LEFT, 56, 34);
+
+    _emo_verb_lbl = lv_label_create(card);
+    lv_label_set_text(_emo_verb_lbl, "");
+    lv_obj_set_style_text_font(_emo_verb_lbl, zh_font_lg(), 0);
+    lv_obj_set_style_text_color(_emo_verb_lbl, lv_color_hex(C_DIM()), 0);
+    lv_obj_align(_emo_verb_lbl, LV_ALIGN_TOP_LEFT, 190, 48);
+
+    _emo_phase_lbl = lv_label_create(card);
+    lv_label_set_text(_emo_phase_lbl, "");
+    lv_obj_set_style_text_font(_emo_phase_lbl, zh_font_lg(), 0);
+    lv_obj_set_style_text_color(_emo_phase_lbl, lv_color_hex(C_DIM()), 0);
+    lv_obj_align(_emo_phase_lbl, LV_ALIGN_TOP_RIGHT, -56, 48);
+
+    // 涨跌家数三段条 (红/灰/绿; 涨跌家数没取到时整条隐藏)
+    _emo_br_bar = lv_obj_create(card);
+    lv_obj_set_size(_emo_br_bar, SCREEN_W - 64 - 112, 16);   // 1104
+    lv_obj_set_pos(_emo_br_bar, 56, 126);
+    lv_obj_set_style_bg_color(_emo_br_bar, lv_color_hex(theme::cur().card[0]), 0);
+    lv_obj_set_style_radius(_emo_br_bar, 8, 0);
+    lv_obj_set_style_border_width(_emo_br_bar, 0, 0);
+    lv_obj_set_style_pad_all(_emo_br_bar, 0, 0);
+    lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_CLICKABLE);   // 装饰对象清 CLICKABLE 铁律
+    auto mk_seg = [&](uint32_t color) {
+        lv_obj_t* seg = lv_obj_create(_emo_br_bar);
+        lv_obj_set_size(seg, 0, 16);
+        lv_obj_set_style_bg_color(seg, lv_color_hex(color), 0);
+        lv_obj_set_style_radius(seg, 0, 0);
+        lv_obj_set_style_border_width(seg, 0, 0);
+        lv_obj_set_style_pad_all(seg, 0, 0);
+        lv_obj_clear_flag(seg, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(seg, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(seg, LV_ALIGN_LEFT_MID, 0, 0);
+        return seg;
+    };
+    _emo_br_up   = mk_seg(C_UP());
+    _emo_br_mid  = mk_seg(C_FLAT());
+    _emo_br_down = mk_seg(C_DOWN());
+
+    _emo_br_txt = lv_label_create(card);
+    lv_label_set_text(_emo_br_txt, "");
+    lv_obj_set_style_text_font(_emo_br_txt, zh_font_sm(), 0);
+    lv_obj_set_style_text_color(_emo_br_txt, lv_color_hex(C_DIM()), 0);
+    lv_obj_align(_emo_br_txt, LV_ALIGN_TOP_LEFT, 56, 150);
+
+    _emo_meta_lbl = lv_label_create(card);
+    lv_label_set_text(_emo_meta_lbl, "");
+    lv_obj_set_style_text_font(_emo_meta_lbl, zh_font_sm(), 0);
+    lv_obj_set_style_text_color(_emo_meta_lbl, lv_color_hex(C_DIM()), 0);
+    lv_obj_align(_emo_meta_lbl, LV_ALIGN_TOP_LEFT, 56, 178);
+
+    // 四指标卡 (oneapp emo-rows 同口径同序: 涨停跌停/昨日涨停溢价/晋级率/炸板率)
+    static const char* kRowTitles[4] = {"涨停 / 跌停", "昨日涨停溢价", "晋级率", "炸板率"};
+    constexpr int MGAP = 20;
+    const int MW = (SCREEN_W - 64 - 3 * MGAP) / 4;   // 289
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t* mc = lv_obj_create(_emo_page);
+        lv_obj_set_size(mc, MW, 190);
+        lv_obj_set_pos(mc, 32 + i * (MW + MGAP), 236);
+        lv_obj_set_style_bg_color(mc, lv_color_hex(C_HEADER()), 0);
+        lv_obj_set_style_radius(mc, 18, 0);
+        lv_obj_set_style_border_width(mc, 0, 0);
+        lv_obj_set_style_pad_all(mc, 0, 0);
+        lv_obj_set_style_shadow_width(mc, 0, 0);
+        lv_obj_clear_flag(mc, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t* title = lv_label_create(mc);
+        lv_label_set_text(title, kRowTitles[i]);
+        lv_obj_set_style_text_font(title, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(title, lv_color_hex(C_DIM()), 0);
+        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
+
+        lv_obj_t* val = lv_label_create(mc);
+        lv_label_set_text(val, "--");
+        lv_obj_set_style_text_font(val, &lv_font_montserrat_38, 0);
+        lv_obj_set_style_text_color(val, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(val, LV_ALIGN_TOP_MID, 0, 60);
+
+        lv_obj_t* bar = lv_bar_create(mc);
+        lv_bar_set_range(bar, 0, 100);
+        lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+        lv_obj_set_size(bar, MW - 48, 10);
+        lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -26);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(theme::cur().card[0]), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(bar, 5, LV_PART_MAIN);
+        lv_obj_set_style_border_width(bar, 0, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(theme::cur().accent), LV_PART_INDICATOR);
+        lv_obj_set_style_radius(bar, 5, LV_PART_INDICATOR);
+
+        _emo_row_val[i] = val;
+        _emo_row_bar[i] = bar;
+    }
+
+    _emo_status_lbl = lv_label_create(_emo_page);
+    lv_label_set_text(_emo_status_lbl, "等待数据…");
+    lv_obj_set_style_text_font(_emo_status_lbl, zh_font_sm(), 0);
+    lv_obj_set_style_text_color(_emo_status_lbl, lv_color_hex(C_DIM()), 0);
+    lv_obj_align(_emo_status_lbl, LV_ALIGN_TOP_MID, 0, 442);
+}
+
+void AppStocks::_fetchEmoAsync()
+{
+    bool expected = false;
+    if (!_emo_in_flight.compare_exchange_strong(expected, true)) return;
+    auto alive = _alive;
+    // 四池 + 全市场扫描 = 最多 10 个串行 JSON (涨停池峰值 ~180KB) + PsramJson
+    // 解析 → 32KB PSRAM 栈 (commod worker 同档)
+    if (!GetHAL()->tryRunDetached([this, alive]() {
+        if (!*alive) { _emo_in_flight = false; return; }
+        _emoFetchWorker();
+        _emo_in_flight = false;
+    }, 32 * 1024)) {
+        _emo_in_flight = false;
+    }
+}
+
+void AppStocks::_emoFetchWorker()
+{
+    _emo_fail = true;   // 成功才清 (盘外重试判定用)
+    char date[16];
+    {
+        std::time_t now = std::time(nullptr);
+        std::tm tmv;
+        localtime_r(&now, &tmv);
+        std::strftime(date, sizeof date, "%Y%m%d", &tmv);
+    }
+    const auto hdrs = em_headers();
+
+    // 单池请求: push2ex 直连, 应答 {"rc":0,"data":{"pool":[...],"qdate":yyyymmdd}}
+    auto fetch_pool = [&](int pi, PsramJson& jout) -> bool {
+        const std::string url = std::string("https://push2ex.eastmoney.com/") +
+                                kEmoPoolFn[pi] + "?" + kEmoPoolQ + date +
+                                "&sort=" + kEmoPoolSort[pi];
+        auto resp = GetHAL()->httpGet(url, hdrs);
+        if (!resp.ok) {
+            mclog::tagWarn(TAG, "emo pool {} http fail status={}", kEmoPoolFn[pi],
+                           resp.status);
+            return false;
+        }
+        jout = PsramJson::parse(resp.body, nullptr, false);
+        if (jout.is_discarded() || !jout.is_object()) return false;
+        auto rit = jout.find("rc");
+        if (rit == jout.end() || !rit->is_number() || rit->get<double>() != 0) return false;
+        auto dit = jout.find("data");
+        return dit != jout.end() && dit->is_object();
+    };
+    // data.pool 数组指针 (缺失/非数组 → nullptr)
+    auto rows_of = [](const PsramJson& j) -> const PsramJson* {
+        auto dit = j.find("data");
+        if (dit == j.end()) return nullptr;
+        auto pit = dit->find("pool");
+        if (pit == dit->end() || !pit->is_array()) return nullptr;
+        return &(*pit);
+    };
+
+    // 0) 涨停池 = 硬依赖 (oneapp 同款), 失败保旧快照
+    PsramJson jzt;
+    if (!fetch_pool(0, jzt) || !rows_of(jzt)) {
+        mclog::tagWarn(TAG, "emo fetch failed (zt pool)");
+        return;
+    }
+
+    EmoSnapshot s;
+    std::vector<std::string> zt_codes;
+    int multi = 0, ms_zt = 0;
+    if (const PsramJson* r = rows_of(jzt)) {
+        for (const auto& x : *r) {
+            s.lu++;
+            const int lbc = (int)jnum(x, "lbc");
+            if (lbc > s.max_streak) s.max_streak = lbc;
+            if (lbc <= 1) s.first_board++;
+            if (lbc >= 2) multi++;
+            if (lbc > ms_zt) ms_zt = lbc;
+            zt_codes.push_back(jstr(x, "c"));
+        }
+        auto dit = jzt.find("data");
+        if (dit != jzt.end()) s.qdate = (int)jnum(*dit, "qdate");
+    }
+
+    // 1) 炸板/跌停/昨日涨停池 (缺 = partial, 按空池计算, oneapp 同语义)
+    PsramJson jb, jd, jy;
+    const bool has_zb  = fetch_pool(1, jb);
+    const bool has_dt  = fetch_pool(2, jd);
+    const bool has_yzt = fetch_pool(3, jy);
+    s.partial = !(has_zb && has_dt && has_yzt);
+    if (has_zb) {
+        if (const PsramJson* r = rows_of(jb)) s.broken = (int)r->size();
+    }
+    if (has_dt) {
+        if (const PsramJson* r = rows_of(jd)) s.limit_down = (int)r->size();
+    }
+    int ms_yzt = 0, n_yzt = 0, promoted = 0;
+    double prem_sum = 0;
+    if (has_yzt) {
+        if (const PsramJson* r = rows_of(jy)) {
+            for (const auto& x : *r) {
+                n_yzt++;
+                prem_sum += jnum(x, "zdp");   // 昨日涨停股今日涨跌幅 = 溢价
+                int st = (int)jnum(x, "ylbc");
+                const int lbc = (int)jnum(x, "lbc");
+                if (lbc > st) st = lbc;
+                if (st < 1) st = 1;           // streakOf: max(ylbc, lbc, 1)
+                if (st > ms_yzt) ms_yzt = st;
+                // 晋级 = 昨日涨停池成员今日仍在涨停池
+                const std::string c = jstr(x, "c");
+                for (const auto& z : zt_codes)
+                    if (z == c) { promoted++; break; }
+            }
+        }
+    }
+
+    // 2) 沪深涨跌家数: push2 ulist 本网络被 TCP 级封禁 → data 选股列表全市场
+    //    自数 (oneapp 同源回落路; 1000/页, 上限 10 页; 缺 CHANGE_RATE = 平盘)
+    int up = 0, down = 0, flat_c = 0;
+    bool br_ok = true;
+    for (int p = 1; p <= 10 && br_ok; p++) {
+        const std::string url = std::string(kXgListBase) +
+                                "&st=CHANGE_RATE&sr=-1&ps=1000&p=" + std::to_string(p) +
+                                "&sty=SECUCODE,CHANGE_RATE&filter=" + kXgFilter;
+        auto resp = GetHAL()->httpGet(url, hdrs);
+        if (!resp.ok) { br_ok = false; break; }
+        auto j = PsramJson::parse(resp.body, nullptr, false);
+        if (j.is_discarded() || !j.is_object()) { br_ok = false; break; }
+        auto rit = j.find("result");
+        if (rit == j.end() || !rit->is_object()) { br_ok = false; break; }
+        auto dit = rit->find("data");
+        if (dit == rit->end() || !dit->is_array() || dit->empty()) { br_ok = false; break; }
+        int n = 0;
+        for (const auto& x : *dit) {
+            n++;
+            const double v = jnum(x, "CHANGE_RATE");
+            if (v > 0) up++; else if (v < 0) down++; else flat_c++;
+        }
+        if (n < 1000) break;   // 末页
+    }
+    if (br_ok && up + down + flat_c >= 1000) s.flat = flat_c;
+    else { up = 0; down = 0; }   // flat 保持 -1 = 未取到 (不画涨跌条, 热度 width=50)
+
+    // 3) 口径计算 (oneapp emoCalc 逐行照搬 Vernier emotion_snapshot)
+    const auto clampf = [](double v, double a, double b) {
+        return v < a ? a : v > b ? b : v;
+    };
+    const int ms_seen = ms_zt > ms_yzt ? ms_zt : ms_yzt;
+    const double width = (up + down) > 0 ? (double)up / (up + down) * 100.0 : 50.0;
+    const double promo_rate = n_yzt > 0 ? (double)promoted / n_yzt * 100.0
+                            : (s.lu > 0 ? (double)multi / s.lu * 100.0 : 0.0);
+    const double premium = n_yzt > 0 ? prem_sum / n_yzt : 0.0;
+    const double heat = clampf(std::min(s.lu, 120) * 1.5 * 0.55 + width * 0.35 +
+                               std::min(ms_seen, 10) * 3.0, 0, 100);
+    const double profit = clampf(50.0 + premium * 12.0 + promo_rate * 0.35 -
+                                 (double)s.broken / (std::max(s.lu, 1) + s.broken) * 20.0,
+                                 0, 100);
+    const double seal = (s.lu + s.broken) > 0 ? (double)s.lu / (s.lu + s.broken) : 0.5;
+    const double broken_rate = (s.lu + s.broken) > 0
+                             ? (double)s.broken / (s.lu + s.broken) * 100.0 : 0.0;
+    const double structure = clampf(seal * 70.0 +
+                                    (ms_seen >= 5 ? 25.0 : ms_seen >= 3 ? 20.0 : 12.0) +
+                                    (1.0 - broken_rate / 100.0) * 8.0, 0, 100);
+    const double ldp = clampf(s.limit_down * 12.0, 0, 100);
+    s.score = (float)clampf(0.35 * heat + 0.40 * profit + 0.25 * structure - 0.25 * ldp,
+                            0, 100);
+    s.promotion_rate = (float)(std::round(promo_rate * 100.0) / 100.0);   // r2 (oneapp 同款)
+    s.yesterday_premium = (float)(std::round(premium * 100.0) / 100.0);
+    s.broken_rate = (float)(std::round(broken_rate * 100.0) / 100.0);
+    s.up = up;
+    s.down = down;
+    s.wall_at = (int64_t)std::time(nullptr);
+
+    { std::lock_guard<std::mutex> lk(_emo_mu); _emo = s; }
+    _emo_fail = false;
+    _emo_ready = true;
+    mclog::tagInfo(TAG, "emo: score={} lu={} zb={} dt={} yzt={} up/flat/down={}/{}/{} qdate={}",
+                   (int)s.score, s.lu, s.broken, s.limit_down, n_yzt,
+                   s.up, s.flat, s.down, s.qdate);
+}
+
+void AppStocks::_applyEmo()
+{
+    if (!_emo_page) return;
+    LvglLockGuard lock;
+    EmoSnapshot s;
+    {
+        std::lock_guard<std::mutex> lk(_emo_mu);
+        s = _emo;
+    }
+    if (!s.ok) {
+        // 还没有快照: 在飞 → 拉取中; 失败过 → 不可用提示
+        if (_emo_status_lbl)
+            lv_label_set_text(_emo_status_lbl,
+                              _emo_in_flight ? "市场情绪拉取中…"
+                                             : "情绪数据暂不可用 · 稍后自动重试");
+        return;
+    }
+    if (_emo_status_lbl)
+        lv_label_set_text(_emo_status_lbl,
+                          s.partial ? "注: 炸板/跌停/昨日涨停池部分未取到, 按缺失池为空计算" : "");
+
+    // 总分 + 措辞 (oneapp emoLabel 同档, 涨红跌绿)
+    char buf[128];
+    const uint32_t vcol = s.score >= 60 ? C_UP() : s.score >= 40 ? C_FLAT() : C_DOWN();
+    snprintf(buf, sizeof buf, "%.0f", (double)s.score);
+    lv_label_set_text(_emo_score_lbl, buf);
+    lv_obj_set_style_text_color(_emo_score_lbl, lv_color_hex(vcol), 0);
+    lv_label_set_text(_emo_verb_lbl,
+                      s.score >= 80 ? "强烈看多" : s.score >= 60 ? "看多"
+                      : s.score >= 40 ? "观望" : s.score >= 20 ? "谨慎" : "看空");
+    lv_obj_set_style_text_color(_emo_verb_lbl, lv_color_hex(vcol), 0);
+    lv_label_set_text(_emo_phase_lbl,
+                      s.score < 25 ? "冰点" : s.score < 40 ? "退潮"
+                      : s.score < 52 ? "启动/修复"
+                      : s.score < 68 ? (s.broken_rate > 35 ? "强分歧" : "发酵/主升")
+                      : s.score < 82 ? "高潮" : "高潮·警惕分歧");
+    lv_obj_set_style_text_color(_emo_phase_lbl, lv_color_hex(vcol), 0);
+
+    // 涨跌家数三段条 (flat=-1 = 没取到 → 整条隐藏)
+    if (s.flat >= 0 && _emo_br_bar) {
+        lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(_emo_br_txt, LV_OBJ_FLAG_HIDDEN);
+        constexpr int BR_W = SCREEN_W - 64 - 112;   // 1104
+        const int tot = std::max(1, s.up + s.flat + s.down);
+        const int w_up = BR_W * s.up / tot;
+        const int w_mid = BR_W * s.flat / tot;
+        lv_obj_set_width(_emo_br_up, w_up);
+        lv_obj_set_width(_emo_br_mid, w_mid);
+        lv_obj_set_width(_emo_br_down, BR_W - w_up - w_mid);   // 余宽吃齐防缝
+        lv_obj_set_x(_emo_br_mid, w_up);
+        lv_obj_set_x(_emo_br_down, w_up + w_mid);
+        snprintf(buf, sizeof buf, "上涨 %d · 平 %d · 下跌 %d", s.up, s.flat, s.down);
+        lv_label_set_text(_emo_br_txt, buf);
+    } else {
+        lv_obj_add_flag(_emo_br_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_emo_br_txt, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // 元信息: 最高连板 · 首板 · 数据日 (非当日才标) · 更新时间
+    {
+        std::string meta;
+        snprintf(buf, sizeof buf, "最高 %d 连板 · 首板 %d 只", s.max_streak, s.first_board);
+        meta = buf;
+        if (s.qdate > 0) {
+            std::time_t now = std::time(nullptr);
+            std::tm tmv;
+            localtime_r(&now, &tmv);
+            const int today = (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 +
+                              tmv.tm_mday;
+            if (s.qdate != today) {
+                snprintf(buf, sizeof buf, " · 数据 %02d-%02d", (s.qdate / 100) % 100,
+                         s.qdate % 100);
+                meta += buf;
+            }
+        }
+        if (s.wall_at > 0) {
+            std::tm tmv2;
+            std::time_t t = (std::time_t)s.wall_at;
+            localtime_r(&t, &tmv2);
+            snprintf(buf, sizeof buf, " · 更新 %02d:%02d", tmv2.tm_hour, tmv2.tm_min);
+            meta += buf;
+        }
+        lv_label_set_text(_emo_meta_lbl, meta.c_str());
+    }
+
+    // 四指标行 (oneapp emo-rows 同口径: 进度条 + 值着色)
+    if (!_emo_row_val[0]) return;
+    // 0) 涨停/跌停
+    snprintf(buf, sizeof buf, "%d / %d", s.lu, s.limit_down);
+    lv_label_set_text(_emo_row_val[0], buf);
+    lv_bar_set_value(_emo_row_bar[0],
+                     (s.lu + s.limit_down) > 0 ? s.lu * 100 / (s.lu + s.limit_down) : 50,
+                     LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(_emo_row_bar[0],
+                              lv_color_hex(s.lu >= s.limit_down ? C_UP() : C_DOWN()),
+                              LV_PART_INDICATOR);
+    // 1) 昨日涨停溢价 (±8% 满格, oneapp 同款)
+    snprintf(buf, sizeof buf, "%+.2f%%", (double)s.yesterday_premium);
+    lv_label_set_text(_emo_row_val[1], buf);
+    lv_obj_set_style_text_color(_emo_row_val[1],
+                                lv_color_hex(s.yesterday_premium > 0.005f ? C_UP()
+                                             : s.yesterday_premium < -0.005f ? C_DOWN()
+                                                                             : C_TEXT()),
+                                0);
+    lv_bar_set_value(_emo_row_bar[1],
+                     (int)std::min(100.f, std::max(8.f, std::abs(s.yesterday_premium) / 8.f * 100.f)),
+                     LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(_emo_row_bar[1],
+                              lv_color_hex(s.yesterday_premium >= 0 ? C_UP() : C_DOWN()),
+                              LV_PART_INDICATOR);
+    // 2) 晋级率
+    snprintf(buf, sizeof buf, "%.1f%%", (double)s.promotion_rate);
+    lv_label_set_text(_emo_row_val[2], buf);
+    lv_obj_set_style_text_color(_emo_row_val[2], lv_color_hex(theme::cur().accent), 0);
+    lv_bar_set_value(_emo_row_bar[2],
+                     (int)std::min(100.f, std::max(0.f, s.promotion_rate)), LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(_emo_row_bar[2], lv_color_hex(theme::cur().accent),
+                              LV_PART_INDICATOR);
+    // 3) 炸板率 (越低越好 → 绿)
+    snprintf(buf, sizeof buf, "%.1f%%", (double)s.broken_rate);
+    lv_label_set_text(_emo_row_val[3], buf);
+    lv_obj_set_style_text_color(_emo_row_val[3], lv_color_hex(C_DOWN()), 0);
+    lv_bar_set_value(_emo_row_bar[3],
+                     (int)std::min(100.f, std::max(0.f, s.broken_rate)), LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(_emo_row_bar[3], lv_color_hex(C_DOWN()), LV_PART_INDICATOR);
+}
+
+// ── 榜单三页 (涨幅/跌幅/成交额): 20 卡 3 列 7 行滚动, 点卡开走势图 ──────────
+void AppStocks::_buildRankPage(int k)
+{
+    static const char* kRankNames[RANK_PAGE_N] = {"涨幅榜", "跌幅榜", "成交额榜"};
+    _rank_page[k] = lv_obj_create(_scr);
+    lv_obj_set_size(_rank_page[k], SCREEN_W, SCREEN_H);
+    lv_obj_set_pos(_rank_page[k], (4 + k) * SCREEN_W, 0);
+    lv_obj_set_style_bg_opa(_rank_page[k], LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(_rank_page[k], 0, 0);
+    lv_obj_set_style_pad_all(_rank_page[k], 0, 0);
+    lv_obj_clear_flag(_rank_page[k], LV_OBJ_FLAG_SCROLLABLE);
+
+    _rank_scroll[k] = lv_obj_create(_rank_page[k]);
+    lv_obj_set_size(_rank_scroll[k], SCREEN_W, SCREEN_H - HEADER_H - TICKER_H);
+    lv_obj_set_pos(_rank_scroll[k], 0, HEADER_H);
+    lv_obj_set_style_bg_opa(_rank_scroll[k], LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(_rank_scroll[k], 0, 0);
+    lv_obj_set_style_pad_all(_rank_scroll[k], 0, 0);
+    lv_obj_set_scroll_dir(_rank_scroll[k], LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(_rank_scroll[k], LV_SCROLLBAR_MODE_OFF);
+    lv_obj_clear_flag(_rank_scroll[k], LV_OBJ_FLAG_SCROLL_ELASTIC);
+
+    // 副标题行 (榜名 · 全 A · 前 N · 更新; 随内容滚动, 指数页分组标题同款)
+    _rank_sub[k] = lv_label_create(_rank_scroll[k]);
+    lv_label_set_text(_rank_sub[k], kRankNames[k]);
+    lv_obj_set_style_text_font(_rank_sub[k], zh_font_sm(), 0);
+    lv_obj_set_style_text_color(_rank_sub[k], lv_color_hex(C_DIM()), 0);
+    lv_obj_set_pos(_rank_sub[k], IC_X0 + 4, 8);
+
+    for (int i = 0; i < RANK_CNT; i++) {
+        const int col = i % IC_COLS, row = i / IC_COLS;
+        lv_obj_t* card = lv_obj_create(_rank_scroll[k]);
+        lv_obj_set_size(card, IC_W, IC_H);
+        lv_obj_set_pos(card, IC_X0 + col * (IC_W + IC_GAP_X),
+                       44 + row * (IC_H + IC_GAP_Y));
+        lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
+        lv_obj_set_style_radius(card, 18, 0);
+        lv_obj_set_style_border_width(card, 0, 0);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_set_style_shadow_width(card, 0, 0);
+        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        // 点卡开走势图 (oneapp ENTER 同款; 拨页抬起落卡的误触由位移判据排除,
+        // 与指数卡同款). k/i 编码进 user_data (事件回调不能捕获)
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(card, (void*)(intptr_t)(k * 100 + i));
+        lv_obj_add_event_cb(card, [](lv_event_t* e) {
+            auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
+            const int ki = (int)(intptr_t)lv_obj_get_user_data(
+                lv_event_get_current_target_obj(e));
+            if (lv_indev_t* indev = lv_indev_active()) {
+                lv_point_t p;
+                lv_indev_get_point(indev, &p);
+                const int dx = p.x - self->_touch_start.x;
+                const int dy = p.y - self->_touch_start.y;
+                if (abs(dx) > 90 && abs(dx) > abs(dy) * 2) return;
+            }
+            self->_openRankChart(ki / 100, ki % 100);
+        }, LV_EVENT_CLICKED, this);
+
+        lv_obj_t* name = lv_label_create(card);
+        lv_label_set_text(name, "--");
+        lv_obj_set_style_text_font(name, zh_font_lg(), 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 14);
+
+        // 右上角成交额 (oneapp rankRender 的「额」挪到标题行, 指数卡同款)
+        lv_obj_t* amt = lv_label_create(card);
+        lv_label_set_text(amt, "");
+        lv_obj_set_style_text_font(amt, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(amt, lv_color_hex(C_DIM()), 0);
+        lv_obj_align(amt, LV_ALIGN_TOP_RIGHT, -20, 20);
+
+        lv_obj_t* price = lv_label_create(card);
+        lv_label_set_text(price, "--");
+        lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
+        lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 58);
+
+        lv_obj_t* chg = lv_label_create(card);
+        lv_label_set_text(chg, "");
+        lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
+        lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 108);
+
+        _rank_cards[k][i] = card;
+        _rank_name[k][i]  = name;
+        _rank_price[k][i] = price;
+        _rank_chg[k][i]   = chg;
+        _rank_amt[k][i]   = amt;
+    }
+}
+
+void AppStocks::_fetchRankAsync(int k)
+{
+    bool expected = false;
+    if (!_rank_in_flight[k].compare_exchange_strong(expected, true)) return;
+    auto alive = _alive;
+    if (!GetHAL()->tryRunDetached([this, alive, k]() {
+        if (!*alive) { _rank_in_flight[k] = false; return; }
+        _rankFetchWorker(k);
+        _rank_in_flight[k] = false;
+    }, 16 * 1024)) {
+        _rank_in_flight[k] = false;
+    }
+}
+
+void AppStocks::_rankFetchWorker(int k)
+{
+    // 0=涨幅榜(降序) 1=跌幅榜(升序) 2=成交额榜(降序), oneapp RANK_DEFS 同款
+    static constexpr struct { const char* st; int sr; } kRankDefs[RANK_PAGE_N] = {
+        {"CHANGE_RATE", -1}, {"CHANGE_RATE", 1}, {"DEAL_AMOUNT", -1},
+    };
+    const std::string url =
+        std::string(kXgListBase) + "&st=" + kRankDefs[k].st +
+        "&sr=" + std::to_string(kRankDefs[k].sr) + "&ps=" + std::to_string(RANK_CNT) +
+        "&p=1&sty=SECURITY_CODE,SECUCODE,SECURITY_NAME_ABBR,NEW_PRICE,CHANGE_RATE,"
+        "PRE_CLOSE_PRICE,DEAL_AMOUNT&filter=" + kXgFilter;
+    auto resp = GetHAL()->httpGet(url, em_headers());
+    auto fail = [&](const char* why) {
+        mclog::tagWarn(TAG, "rank {} fetch failed ({}) status={}", k, why, resp.status);
+        _rank_fail_mask.fetch_or(1 << k);
+    };
+    if (!resp.ok) { fail("http"); return; }
+    auto j = PsramJson::parse(resp.body, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) { fail("json"); return; }
+    auto rit = j.find("result");
+    if (rit == j.end() || !rit->is_object()) { fail("result"); return; }
+    auto dit = rit->find("data");
+    if (dit == rit->end() || !dit->is_array() || dit->empty()) { fail("rows"); return; }
+
+    RankList L;
+    for (const auto& x : *dit) {
+        RankItem it;
+        it.name = jstr(x, "SECURITY_NAME_ABBR");
+        // SECUCODE "600519.SH" → qt 码 sh600519 (oneapp rankQtCode 同款;
+        // 后缀缺失按首位兜底 6→sh 4/8→bj 其余→sz)
+        std::string secu = jstr(x, "SECUCODE");
+        if (secu.empty()) secu = jstr(x, "SECURITY_CODE");
+        std::string suf, code;
+        const size_t dot = secu.rfind('.');
+        if (dot != std::string::npos && dot + 1 < secu.size()) {
+            code = secu.substr(0, dot);
+            suf = secu.substr(dot + 1);
+            for (auto& c : suf) c = (char)tolower((unsigned char)c);
+        } else {
+            code = secu;
+        }
+        if (suf == "sh" || suf == "sz" || suf == "bj") {
+            it.qt_code = suf + code;
+        } else if (code.size() == 6) {
+            it.qt_code = (code[0] == '6' ? "sh"
+                          : (code[0] == '4' || code[0] == '8') ? "bj" : "sz") + code;
+        } else {
+            continue;
+        }
+        it.price = (float)jnum(x, "NEW_PRICE");
+        it.pct   = (float)jnum(x, "CHANGE_RATE");
+        const float pre = (float)jnum(x, "PRE_CLOSE_PRICE");
+        it.amt   = (float)jnum(x, "DEAL_AMOUNT");
+        // 涨跌额昨收精确算, 缺昨收回 价×pct/100 (oneapp rankRender 同款)
+        it.pchg = pre > 0 ? it.price - pre : it.price * it.pct / 100.f;
+        it.ok = it.price > 0 && !it.name.empty();
+        if (it.ok) L.items.push_back(std::move(it));
+    }
+    L.ok = !L.items.empty();
+    L.ts = (int64_t)std::time(nullptr);
+    if (!L.ok) { fail("empty"); return; }
+    const int n_rows = (int)L.items.size();
+    {
+        std::lock_guard<std::mutex> lk(_rank_mu);
+        _rank[k] = std::move(L);
+    }
+    _rank_fail_mask.fetch_and(~(1 << k));
+    _rank_ready_mask.fetch_or(1 << k);
+    mclog::tagInfo(TAG, "rank {} fetched {} rows", k, n_rows);
+}
+
+void AppStocks::_applyRank(int k)
+{
+    if (k < 0 || k >= RANK_PAGE_N || !_rank_page[k]) return;
+    LvglLockGuard lock;
+    static const char* kRankNames[RANK_PAGE_N] = {"涨幅榜", "跌幅榜", "成交额榜"};
+    RankList L;
+    {
+        std::lock_guard<std::mutex> lk(_rank_mu);
+        L = _rank[k];
+    }
+    // 副标题: 榜名 · 全 A 股 · 前 N · 更新 HH:MM / 状态
+    char buf[96];
+    if (L.ok) {
+        std::tm tmv;
+        std::time_t t = (std::time_t)L.ts;
+        localtime_r(&t, &tmv);
+        snprintf(buf, sizeof buf, "%s · 全 A 股 · 前 %d · 更新 %02d:%02d",
+                 kRankNames[k], (int)L.items.size(), tmv.tm_hour, tmv.tm_min);
+    } else {
+        snprintf(buf, sizeof buf, "%s · %s", kRankNames[k],
+                 _rank_in_flight[k] ? "行情获取中…" : "榜单暂不可用 · 稍后自动重试");
+    }
+    lv_label_set_text(_rank_sub[k], buf);
+    if (!L.ok) return;   // 无数据: 卡片保持 "--"
+    for (int i = 0; i < RANK_CNT; i++) {
+        if (!_rank_cards[k][i]) continue;
+        if (i >= (int)L.items.size() || !L.items[i].ok) {
+            lv_label_set_text(_rank_price[k][i], "--");
+            lv_label_set_text(_rank_chg[k][i], "");
+            lv_label_set_text(_rank_amt[k][i], "");
+            continue;
+        }
+        const RankItem& it = L.items[i];
+        lv_label_set_text(_rank_name[k][i], it.name.c_str());
+        lv_label_set_text(_rank_price[k][i], fin_fmt(it.price).c_str());
+        snprintf(buf, sizeof buf, "%+.2f  %+.2f%%", it.pchg, it.pct);
+        lv_label_set_text(_rank_chg[k][i], buf);
+        lv_obj_set_style_text_color(_rank_chg[k][i], lv_color_hex(_chgColor(it.pct)), 0);
+        const double a = it.amt;
+        if (a >= 1e8)      snprintf(buf, sizeof buf, "额 %.2f亿", a / 1e8);
+        else if (a >= 1e4) snprintf(buf, sizeof buf, "额 %.0f万", a / 1e4);
+        else               snprintf(buf, sizeof buf, "额 %.0f", a);
+        lv_label_set_text(_rank_amt[k][i], buf);
+    }
+}
+
+// 榜单卡点按 → 走势图 (qt 码 = ifzq 码, 与自选/指数同链路)
+void AppStocks::_openRankChart(int k, int i)
+{
+    RankItem it;
+    {
+        std::lock_guard<std::mutex> lk(_rank_mu);
+        if (k < 0 || k >= RANK_PAGE_N) return;
+        const auto& items = _rank[k].items;
+        if (i < 0 || i >= (int)items.size()) return;
+        it = items[i];
+    }
+    char title[160];
+    std::snprintf(title, sizeof(title), "%s  %s", it.name.c_str(),
+                  bare_code(it.qt_code).c_str());
+    _openChart(title, it.qt_code);
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -1292,7 +2071,7 @@ void AppStocks::_destroyUi()
     _del_pending_card = nullptr;
     _del_pending_idx = -1;
     _del_suppress = false;
-    for (int i = 0; i < 3; i++) _page_tab_btn[i] = nullptr;
+    for (int i = 0; i < PAGE_N; i++) _page_tab_btn[i] = nullptr;
     // 跑马灯: 先停 anim 再清指针 (轨道对象随 _scr 删除, anim 悬垂必崩)
     if (_ticker_track) {
         lv_anim_delete(_ticker_track, nullptr);
@@ -1307,9 +2086,22 @@ void AppStocks::_destroyUi()
         _commod_cards[i] = _commod_name[i] = _commod_unit[i] = _commod_price[i] =
         _commod_chg[i] = nullptr;
     _stocks_page = _index_page = _commod_page = _commod_scroll = _index_scroll = nullptr;
+    // 情绪页/榜单页 handles 随 _scr 删除 (子对象不单独清, apply 入口看页指针)
+    _emo_page = _emo_score_lbl = _emo_verb_lbl = _emo_phase_lbl = nullptr;
+    _emo_br_bar = _emo_br_up = _emo_br_mid = _emo_br_down = nullptr;
+    _emo_br_txt = _emo_meta_lbl = _emo_status_lbl = nullptr;
+    for (int i = 0; i < 4; i++) { _emo_row_val[i] = nullptr; _emo_row_bar[i] = nullptr; }
+    for (int k = 0; k < RANK_PAGE_N; k++) {
+        _rank_page[k] = _rank_sub[k] = _rank_scroll[k] = nullptr;
+        for (int i = 0; i < RANK_CNT; i++)
+            _rank_cards[k][i] = _rank_name[k][i] =
+            _rank_price[k][i] = _rank_chg[k][i] = _rank_amt[k][i] = nullptr;
+    }
     _page = 0;
     _last_index_ms = 0;
     _last_commod_ms = 0;
+    _last_emo_ms = 0;
+    for (int k = 0; k < RANK_PAGE_N; k++) _last_rank_ms[k] = 0;
     if (_poll_timer) { lv_timer_delete(_poll_timer); _poll_timer = nullptr; }
     _alive = std::make_shared<bool>(true);  // fresh flag for the next _buildUi/_installSwipeGesture
 }
@@ -1373,10 +2165,10 @@ void AppStocks::_installSwipeGesture()
                     lv_indev_get_point(dev, &p);
                     const int dx = p.x - ctx->press_x, dy = p.y - ctx->press_y;
                     // 横向位移 > 90px 且明显大于纵向 → 切页 (方向感知:
-                    // 左拨 dx<0 = 看右边页, 右拨 dx>0 = 看左边页; 三页循环)
+                    // 左拨 dx<0 = 看右边页, 右拨 dx>0 = 看左边页; 七页循环)
                     if (abs(dx) > 90 && abs(dx) > abs(dy) * 2) {
-                        const int target = dx < 0 ? (ctx->app->_page + 1) % 3
-                                                  : (ctx->app->_page + 2) % 3;
+                        const int target = dx < 0 ? (ctx->app->_page + 1) % PAGE_N
+                                                  : (ctx->app->_page + PAGE_N - 1) % PAGE_N;
                         auto* app_ctx = new SwipeCtx{ctx->app, ctx->alive, -1, -1, target};
                         lv_async_call([](void* u) {
                             auto* c = static_cast<SwipeCtx*>(u);
@@ -1425,9 +2217,9 @@ void AppStocks::_installSwipeGesture()
                         delete c;
                     }, app_ctx);
                 } else if (dir == LV_DIR_LEFT || dir == LV_DIR_RIGHT) {
-                    // 左拨 → 下一页, 右拨 → 上一页 (三页循环, 与 RELEASED 轨同语义)
-                    const int target = dir == LV_DIR_LEFT ? (ctx->app->_page + 1) % 3
-                                                          : (ctx->app->_page + 2) % 3;
+                    // 左拨 → 下一页, 右拨 → 上一页 (七页循环, 与 RELEASED 轨同语义)
+                    const int target = dir == LV_DIR_LEFT ? (ctx->app->_page + 1) % PAGE_N
+                                                          : (ctx->app->_page + PAGE_N - 1) % PAGE_N;
                     auto* app_ctx = new SwipeCtx{ctx->app, ctx->alive, -1, -1, target};
                     lv_async_call([](void* u) {
                         auto* c = static_cast<SwipeCtx*>(u);

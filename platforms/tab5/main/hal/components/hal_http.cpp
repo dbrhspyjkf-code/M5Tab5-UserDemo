@@ -158,7 +158,10 @@ static esp_http_client_handle_t _ka_open(const std::string& origin)
     config.event_handler     = _ka_event_handler;
     config.timeout_ms        = 10000;                    // 每次请求按 URL 重设
     config.buffer_size       = kPsramBufThreshold;
-    config.buffer_size_tx    = 512;
+    // 请求行 (method+path+query) 必须整个装进 TX buffer, 超长直接
+    // "Out of buffer"→ESP_FAIL (esp_http_client.c http_client_prepare_first_line).
+    // 东财 dataapi 长过滤器 URL ~630 字符, 512 必炸 (2027-01-02 实锤) → 2048 与 POST 同档.
+    config.buffer_size_tx    = 2048;
     config.keep_alive_enable = true;
     // https 必须给服务器校验选项, 否则 esp-tls 拒绝建连 (见 httpGet 注释)
     config.crt_bundle_attach = esp_crt_bundle_attach;
@@ -281,7 +284,7 @@ hal::HalBase::HttpResponse_t HalEsp32::httpGet(
     config.user_data      = &ctx;
     config.timeout_ms     = _http_get_timeout_ms(url);
     config.buffer_size    = kPsramBufThreshold;
-    config.buffer_size_tx = 512;
+    config.buffer_size_tx = 2048;   // 请求行含完整 query; 长过滤器 URL 512 必炸 (同 _ka_open 注)
     // https 必须给服务器校验选项, 否则 esp-tls 拒绝建连
     // ("No server verification option set", 2026-10-27 指数页 qt.gtimg.cn 实锤).
     // 证书 bundle (sdkconfig CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y) 覆盖主流 CA.

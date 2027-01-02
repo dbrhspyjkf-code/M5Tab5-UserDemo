@@ -89,7 +89,7 @@ private:
     lv_obj_t* _index_page       {nullptr};  // 指数页容器
     lv_obj_t* _index_scroll     {nullptr};  // 指数页纵向滚动 (17 卡 3 分组超一屏)
     lv_obj_t* _stocks_page      {nullptr};  // 自选股页容器
-    int        _page            = 0;        // 0=自选股 1=指数 2=大宗商品·加密货币
+    int        _page            = 0;        // 0=自选 1=指数 2=商品 3=情绪 4..6=涨幅/跌幅/成交额榜
     uint32_t   _last_index_ms   = 0;
     int64_t    _last_flip_ms    = 0;    // 上次切页时刻: 双轨判据去重 (GESTURE+RELEASED)
     int64_t    _last_exit_ms    = 0;    // 上次退出请求时刻: 同上 (上拨双轨去重)
@@ -98,8 +98,93 @@ private:
     void _applyIndices();
     void _indexFetchWorker();
     void _setPage(int page);
-    // 顶栏三页签 (oneapp fin-tabs: 自选股/指数/商品; 左右拨切页保留, 页签可点)
-    lv_obj_t* _page_tab_btn[3] {nullptr, nullptr, nullptr};
+    // 总页数 7 (2027-01-02 对齐 oneapp: 自选/指数/商品/情绪/三榜单)
+    static constexpr int PAGE_N = 7;
+    // 顶栏七页签 (oneapp fin-tabs; 左右拨切页保留, 页签可点)
+    lv_obj_t* _page_tab_btn[PAGE_N] {};
+
+    // ── 市场情绪页 (oneapp emo 同款, 2027-01-02): 口径照搬 Vernier
+    //    emotion_snapshot —— 情绪分 = 35% 热度 + 40% 赚钱效应 + 25% 结构 −
+    //    25% 跌停压力 (0-100). 输入 = 东财四池 (涨停/炸板/跌停/昨日涨停,
+    //    push2ex.eastmoney.com 直连; 节假日自动回落最近交易日 qdate) +
+    //    沪深涨跌家数 (data.eastmoney.com 选股列表全市场 6 页×1000 自数 —
+    //    push2 ulist 本网络被 TCP 级封禁, oneapp 同款回落路).
+    struct EmoSnapshot {
+        bool  ok = false;
+        int   lu = 0, broken = 0, limit_down = 0;   // 涨停/炸板/跌停家数
+        int   max_streak = 0, first_board = 0;      // 最高连板 / 首板数
+        int   up = 0, down = 0, flat = -1;          // 涨跌家数; flat=-1 = 未取到 (不画涨跌条)
+        float promotion_rate = 0;                   // 晋级率 %
+        float yesterday_premium = 0;                // 昨日涨停溢价 %
+        float broken_rate = 0;                      // 炸板率 %
+        float score = 0;                            // 情绪分 0-100
+        int   qdate = 0;                            // 数据交易日 yyyymmdd
+        bool  partial = false;                      // 炸板/跌停/昨日涨停池缺
+        int64_t wall_at = 0;                        // 拉到时刻 (epoch 秒, 「更新 HH:MM」用)
+    };
+    EmoSnapshot _emo {};                     // guarded by _emo_mu
+    std::mutex  _emo_mu;
+    std::atomic<bool> _emo_ready{false};     // worker 完成 → onRunning 消费
+    std::atomic<bool> _emo_in_flight{false};
+    std::atomic<bool> _emo_fail{false};      // 最近一次失败 (盘外也允许重试)
+    uint32_t   _last_emo_ms = 0;
+    static constexpr int EMO_INTERVAL_MS  = 60 * 1000;  // oneapp emoTick 同款, 仅情绪页可见时拉
+    // 情绪页 UI handles (_buildEmoPage 建一次, _applyEmo 刷新)
+    lv_obj_t* _emo_page        {nullptr};
+    lv_obj_t* _emo_score_lbl   {nullptr};   // 大数字
+    lv_obj_t* _emo_verb_lbl    {nullptr};   // 强烈看多/看多/观望/谨慎/看空
+    lv_obj_t* _emo_phase_lbl   {nullptr};   // 冰点/退潮/…/高潮·警惕分歧
+    lv_obj_t* _emo_br_bar      {nullptr};   // 涨跌家数三段条 (容器)
+    lv_obj_t* _emo_br_up       {nullptr};   // 红/灰/绿三段
+    lv_obj_t* _emo_br_mid      {nullptr};
+    lv_obj_t* _emo_br_down     {nullptr};
+    lv_obj_t* _emo_br_txt      {nullptr};   // 「上涨 x · 平 y · 下跌 z」
+    lv_obj_t* _emo_meta_lbl    {nullptr};   // 最高N连板 · 首板M只 · 数据日 · 更新时间
+    lv_obj_t* _emo_status_lbl  {nullptr};   // 拉取中/失败提示
+    lv_obj_t* _emo_row_val[4]  {};          // 四指标值 (涨停跌停/昨日溢价/晋级率/炸板率)
+    lv_obj_t* _emo_row_bar[4]  {};          // 四指标条 (lv_bar)
+    void _buildEmoPage();
+    void _fetchEmoAsync();
+    void _emoFetchWorker();
+    void _applyEmo();
+
+    // ── 榜单三页 (oneapp RANK_DEFS 同款, 2027-01-02): 东财选股列表按
+    //    CHANGE_RATE/DEAL_AMOUNT 排序直取前 20, 全 A 口径 (含风险警示板/北交所).
+    //    设备原生 HTTP 无 CORS 限制 → data.eastmoney.com 直连 (oneapp 浏览器
+    //    跨域才需网关臂). 切到页签才拉, 可见 15s 一拉 (oneapp rankTick 同款).
+    struct RankItem {
+        std::string qt_code;    // sh600519 (SECUCODE 映射, 点卡开走势图)
+        std::string name;
+        float price{0}, pct{0}, pchg{0}, amt{0};   // 价/涨跌幅%/涨跌额/成交额(元)
+        bool ok {false};
+    };
+    struct RankList {
+        bool ok = false;
+        int64_t ts = 0;                         // 拉到时刻 (epoch 秒, 「更新 HH:MM」用)
+        std::vector<RankItem> items;
+    };
+    static constexpr int RANK_PAGE_N   = 3;    // 涨幅/跌幅/成交额
+    static constexpr int RANK_CNT      = 20;   // 每榜前 20 (oneapp RANK_N 同款)
+    static constexpr int RANK_INTERVAL_MS = 15 * 1000;
+    RankList _rank[RANK_PAGE_N];               // guarded by _rank_mu
+    std::mutex _rank_mu;
+    std::atomic<int>  _rank_ready_mask{0};     // bit0..2 = 榜 worker 完成 → onRunning 消费
+    std::atomic<int>  _rank_fail_mask{0};      // 最近失败位 (盘外也允许重试)
+    std::atomic<bool> _rank_in_flight[RANK_PAGE_N] {};
+    uint32_t _last_rank_ms[RANK_PAGE_N] {};
+    lv_obj_t* _rank_page[RANK_PAGE_N]  {};     // 页容器
+    lv_obj_t* _rank_sub[RANK_PAGE_N]   {};     // 「全 A · 前 20 · 更新 …」副标题行
+    lv_obj_t* _rank_scroll[RANK_PAGE_N]{};
+    lv_obj_t* _rank_cards[RANK_PAGE_N][RANK_CNT] {};
+    lv_obj_t* _rank_name[RANK_PAGE_N][RANK_CNT]  {};
+    lv_obj_t* _rank_price[RANK_PAGE_N][RANK_CNT] {};
+    lv_obj_t* _rank_chg[RANK_PAGE_N][RANK_CNT]   {};
+    lv_obj_t* _rank_amt[RANK_PAGE_N][RANK_CNT]   {};
+    void _buildRankPage(int k);
+    void _fetchRankAsync(int k);
+    void _rankFetchWorker(int k);
+    void _applyRank(int k);
+    void _openRankChart(int k, int i);
 
     // ── 底部信息跑马灯 (oneapp finTickerRender 同款: 17 指数 + 新股申购 合幕,
     //    涨红跌绿分段着色, 双份内容 translate 无缝循环恒速). LVGL9 label 无
