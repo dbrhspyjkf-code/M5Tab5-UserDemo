@@ -54,15 +54,25 @@ static const lv_font_t* zh_font_sm()
     }();
     return f;
 }
+static const lv_font_t* zh_font_md()
+{
+    static lv_font_t* f = []() -> lv_font_t* {
+        const uint8_t* p = assets_part::find("font_zh_24");
+        return p ? cbin_font_create(const_cast<uint8_t*>(p)) : nullptr;
+    }();
+    return f;
+}
 #elif defined(PLATFORM_BUILD_WEB)
 // web: 三档 cbin 与真机逐字节一致 (资产镜像)
 #include "web_fonts.h"
 static const lv_font_t* zh_font_lg() { return webui::font_30(); }
 static const lv_font_t* zh_font_sm() { return webui::font_20(); }
+static const lv_font_t* zh_font_md() { return webui::font_24(); }
 #else
 extern "C" const lv_font_t font_puhui_20_4;
 static const lv_font_t* zh_font_lg() { return &font_puhui_20_4; }
 static const lv_font_t* zh_font_sm() { return &font_puhui_20_4; }
+static const lv_font_t* zh_font_md() { return &font_puhui_20_4; }
 #endif
 
 extern "C" const lv_font_t font_stocks_36;
@@ -1106,12 +1116,12 @@ void AppStocks::_buildEmoPage()
     {
         lv_obj_t* tl = lv_label_create(_emo_page);
         lv_label_set_text(tl, "冰点 0");
-        lv_obj_set_style_text_font(tl, zh_font_sm(), 0);
+        lv_obj_set_style_text_font(tl, zh_font_md(), 0);
         lv_obj_set_style_text_color(tl, lv_color_hex(C_DIM()), 0);
         lv_obj_set_pos(tl, EMO_GC_X - EMO_ARC_RO, EMO_GC_Y + 12);
         lv_obj_t* tr = lv_label_create(_emo_page);
         lv_label_set_text(tr, "沸腾 100");
-        lv_obj_set_style_text_font(tr, zh_font_sm(), 0);
+        lv_obj_set_style_text_font(tr, zh_font_md(), 0);
         lv_obj_set_style_text_color(tr, lv_color_hex(C_DIM()), 0);
         lv_obj_align(tr, LV_ALIGN_TOP_RIGHT, EMO_GC_X + EMO_ARC_RO - SCREEN_W,
                      EMO_GC_Y + 12);
@@ -1126,10 +1136,10 @@ void AppStocks::_buildEmoPage()
                  EMO_GC_Y + 44);
 
     _emo_phase_chip = lv_obj_create(_emo_page);
-    lv_obj_set_size(_emo_phase_chip, 180, 36);
+    lv_obj_set_size(_emo_phase_chip, 220, 40);
     lv_obj_align(_emo_phase_chip, LV_ALIGN_TOP_MID, EMO_GC_X - SCREEN_W / 2,
                  EMO_GC_Y + 88);
-    lv_obj_set_style_radius(_emo_phase_chip, 18, 0);
+    lv_obj_set_style_radius(_emo_phase_chip, 20, 0);
     lv_obj_set_style_bg_color(_emo_phase_chip, lv_color_hex(C_HEADER()), 0);
     lv_obj_set_style_border_width(_emo_phase_chip, 2, 0);
     lv_obj_set_style_border_color(_emo_phase_chip,
@@ -1139,7 +1149,7 @@ void AppStocks::_buildEmoPage()
     lv_obj_clear_flag(_emo_phase_chip, LV_OBJ_FLAG_CLICKABLE);
     _emo_phase_lbl = lv_label_create(_emo_phase_chip);
     lv_label_set_text(_emo_phase_lbl, "");
-    lv_obj_set_style_text_font(_emo_phase_lbl, zh_font_sm(), 0);
+    lv_obj_set_style_text_font(_emo_phase_lbl, zh_font_md(), 0);
     lv_obj_set_style_text_color(_emo_phase_lbl,
                                 lv_color_hex(theme::cur().text_soft), 0);
     lv_obj_center(_emo_phase_lbl);
@@ -1147,12 +1157,12 @@ void AppStocks::_buildEmoPage()
     _emo_meta_lbl = lv_label_create(_emo_page);
     lv_label_set_text(_emo_meta_lbl, "");
     lv_label_set_long_mode(_emo_meta_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(_emo_meta_lbl, 420);
-    lv_obj_set_style_text_font(_emo_meta_lbl, zh_font_sm(), 0);
+    lv_obj_set_width(_emo_meta_lbl, 460);
+    lv_obj_set_style_text_font(_emo_meta_lbl, zh_font_md(), 0);
     lv_obj_set_style_text_color(_emo_meta_lbl, lv_color_hex(C_DIM()), 0);
     lv_obj_set_style_text_align(_emo_meta_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(_emo_meta_lbl, LV_ALIGN_TOP_MID, EMO_GC_X - SCREEN_W / 2,
-                 EMO_GC_Y + 136);
+                 EMO_GC_Y + 140);
 
     // ── 右列: 沪深涨跌家数三段条 + 图例 + 四指标行 (oneapp emo-breadth/rows) ──
     _emo_br_bar = lv_obj_create(_emo_page);
@@ -1183,7 +1193,7 @@ void AppStocks::_buildEmoPage()
     auto mk_leg = [&](uint32_t col) {
         lv_obj_t* l = lv_label_create(_emo_page);
         lv_label_set_text(l, "");
-        lv_obj_set_style_text_font(l, zh_font_sm(), 0);
+        lv_obj_set_style_text_font(l, zh_font_lg(), 0);
         lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
         return l;
     };
@@ -1201,9 +1211,9 @@ void AppStocks::_buildEmoPage()
         const int ry = 56 + 204 + i * 72;
         lv_obj_t* title = lv_label_create(_emo_page);
         lv_label_set_text(title, kRowTitles[i]);
-        lv_obj_set_style_text_font(title, zh_font_sm(), 0);
+        lv_obj_set_style_text_font(title, zh_font_lg(), 0);
         lv_obj_set_style_text_color(title, lv_color_hex(C_DIM()), 0);
-        lv_obj_set_pos(title, EMO_BR_X0, ry + 12);
+        lv_obj_set_pos(title, EMO_BR_X0, ry + 8);
         _emo_row_title[i] = title;
 
         lv_obj_t* bar = lv_bar_create(_emo_page);
@@ -1222,9 +1232,9 @@ void AppStocks::_buildEmoPage()
 
         lv_obj_t* val = lv_label_create(_emo_page);
         lv_label_set_text(val, "--");
-        lv_obj_set_style_text_font(val, &lv_font_montserrat_30, 0);
+        lv_obj_set_style_text_font(val, &lv_font_montserrat_38, 0);
         lv_obj_set_style_text_color(val, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(val, LV_ALIGN_TOP_RIGHT, EMO_BR_X1 - SCREEN_W, ry + 6);
+        lv_obj_align(val, LV_ALIGN_TOP_RIGHT, EMO_BR_X1 - SCREEN_W, ry + 2);
         _emo_row_val[i] = val;
     }
 
@@ -1233,13 +1243,13 @@ void AppStocks::_buildEmoPage()
         lv_obj_t* note = lv_label_create(_emo_page);
         lv_label_set_text(note,
                           "口径：热度 35% + 赚钱效应 40% + 结构 25% − 跌停压力；0—100");
-        lv_obj_set_style_text_font(note, zh_font_sm(), 0);
+        lv_obj_set_style_text_font(note, zh_font_md(), 0);
         lv_obj_set_style_text_color(note, lv_color_hex(C_DIM()), 0);
         lv_obj_set_pos(note, 40, 56 + 560);
     }
     _emo_status_lbl = lv_label_create(_emo_page);
     lv_label_set_text(_emo_status_lbl, "");
-    lv_obj_set_style_text_font(_emo_status_lbl, zh_font_sm(), 0);
+    lv_obj_set_style_text_font(_emo_status_lbl, zh_font_md(), 0);
     lv_obj_set_style_text_color(_emo_status_lbl, lv_color_hex(C_DIM()), 0);
     lv_obj_set_pos(_emo_status_lbl, EMO_BR_X0, 56 + 468);
 }
@@ -1632,7 +1642,7 @@ void AppStocks::_buildRankPage(int k)
         lv_label_set_text(name, "--");
         lv_obj_set_style_text_font(name, zh_font_lg(), 0);
         lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
-        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 14);
+        lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 12);   // 用户指定股票名居中
 
         // 成交额收底行右缘 (294 窄卡标题行放不下 名+额, 2027-01-02 改版)
         lv_obj_t* amt = lv_label_create(card);
