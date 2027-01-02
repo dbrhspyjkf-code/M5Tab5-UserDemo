@@ -685,8 +685,8 @@ void AppStocks::_buildUi()
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  指数看板: 17 指数 3 分组 (A股/港股/美股, oneapp IDX_GROUPS 同款), 3 列卡
-//  纵向滚动, qt.gtimg.cn 一次拉全; 卡片第 4 行副行 = 开/高/低 (oneapp idxSub)
+//  指数看板: 17 指数 (A股11/港股3/美股3 顺序保留), 2027-01-02 用户指定改自选股
+//  同款 3 行 4 列网格 (去分组标题), 纵向滚动, qt.gtimg.cn 一次拉全
 // ════════════════════════════════════════════════════════════════════════════
 void AppStocks::_buildIndexPage()
 {
@@ -699,7 +699,8 @@ void AppStocks::_buildIndexPage()
     lv_obj_clear_flag(_index_page, LV_OBJ_FLAG_SCROLLABLE);
 
     // 17 卡超一屏 → 纵向滚动容器承载 (清 SCROLL_ELASTIC 防底缘上拨被误判为
-    // 滚动 — commod 页同款铁律; 底部让出跑马灯条)
+    // 滚动 — commod 页同款铁律; 底部让出跑马灯条; 首行 y28 与自选页同基线:
+    // 28+3×(168+24)=604 一屏恰好 3 整行)
     _index_scroll = lv_obj_create(_index_page);
     lv_obj_set_size(_index_scroll, SCREEN_W, SCREEN_H - HEADER_H - TICKER_H);
     lv_obj_set_pos(_index_scroll, 0, HEADER_H);
@@ -710,78 +711,66 @@ void AppStocks::_buildIndexPage()
     lv_obj_set_scrollbar_mode(_index_scroll, LV_SCROLLBAR_MODE_OFF);
     lv_obj_clear_flag(_index_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
 
-    int yc = 8;   // 分组标题/卡片行的 y 游标 (滚动容器坐标系)
-    for (const auto& grp : kIndexGroups) {
-        lv_obj_t* sec = lv_label_create(_index_scroll);
-        lv_label_set_text(sec, grp.name);
-        lv_obj_set_style_text_font(sec, zh_font_lg(), 0);
-        lv_obj_set_style_text_color(sec, lv_color_hex(theme::cur().accent), 0);
-        lv_obj_set_pos(sec, IC_X0 + 4, yc);
-        yc += SEC_H;
-        for (int j = 0; j < grp.count; j++) {
-            const int i = grp.first + j;
-            const int col = j % IC_COLS, row = j / IC_COLS;
-            lv_obj_t* card = lv_obj_create(_index_scroll);
-            lv_obj_set_size(card, IC_W, IC_H);
-            lv_obj_set_pos(card, IC_X0 + col * (IC_W + IC_GAP_X),
-                           yc + row * (IC_H + IC_GAP_Y));
-            lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
-            lv_obj_set_style_radius(card, 18, 0);
-            lv_obj_set_style_border_width(card, 0, 0);
-            lv_obj_set_style_pad_all(card, 0, 0);
-            lv_obj_set_style_shadow_width(card, 0, 0);
-            lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-            // 点卡开指数走势图 (oneapp ENTER 同款; 拨页抬起落卡的误触由
-            // 位移判据排除, 与自选卡同款)
-            lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_user_data(card, (void*)(intptr_t)i);
-            lv_obj_add_event_cb(card, [](lv_event_t* e) {
-                auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
-                const int i = (int)(intptr_t)lv_obj_get_user_data(
-                    lv_event_get_current_target_obj(e));
-                if (lv_indev_t* indev = lv_indev_active()) {
-                    lv_point_t p;
-                    lv_indev_get_point(indev, &p);
-                    const int dx = p.x - self->_touch_start.x;
-                    const int dy = p.y - self->_touch_start.y;
-                    if (abs(dx) > 90 && abs(dx) > abs(dy) * 2) return;
-                }
-                self->_openIndexChart(i);
-            }, LV_EVENT_CLICKED, this);
+    for (int i = 0; i < 17; i++) {
+        const int col = i % GRID_COLS, row = i / GRID_COLS;
+        lv_obj_t* card = lv_obj_create(_index_scroll);
+        lv_obj_set_size(card, CARD_W, CARD_H);
+        lv_obj_set_pos(card, GRID_X0 + col * (CARD_W + GRID_GAP),
+                       28 + row * (CARD_H + GRID_GAP));
+        lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
+        lv_obj_set_style_radius(card, 18, 0);
+        lv_obj_set_style_border_width(card, 0, 0);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_set_style_shadow_width(card, 0, 0);
+        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        // 点卡开指数走势图 (oneapp ENTER 同款; 拨页抬起落卡的误触由
+        // 位移判据排除, 与自选卡同款)
+        lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_user_data(card, (void*)(intptr_t)i);
+        lv_obj_add_event_cb(card, [](lv_event_t* e) {
+            auto* self = static_cast<AppStocks*>(lv_event_get_user_data(e));
+            const int i = (int)(intptr_t)lv_obj_get_user_data(
+                lv_event_get_current_target_obj(e));
+            if (lv_indev_t* indev = lv_indev_active()) {
+                lv_point_t p;
+                lv_indev_get_point(indev, &p);
+                const int dx = p.x - self->_touch_start.x;
+                const int dy = p.y - self->_touch_start.y;
+                if (abs(dx) > 90 && abs(dx) > abs(dy) * 2) return;
+            }
+            self->_openIndexChart(i);
+        }, LV_EVENT_CLICKED, this);
 
-            lv_obj_t* name = lv_label_create(card);
-            lv_label_set_text(name, kIndices[i].name);
-            lv_obj_set_style_text_font(name, zh_font_lg(), 0);
-            lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
-            lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 14);
+        lv_obj_t* name = lv_label_create(card);
+        lv_label_set_text(name, kIndices[i].name);
+        lv_obj_set_style_text_font(name, zh_font_lg(), 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 14);
 
-            // 右上角 A股成交额 (oneapp idxSub 的「额」挪到标题行)
-            lv_obj_t* amt = lv_label_create(card);
-            lv_label_set_text(amt, "");
-            lv_obj_set_style_text_font(amt, zh_font_sm(), 0);
-            lv_obj_set_style_text_color(amt, lv_color_hex(C_DIM()), 0);
-            lv_obj_align(amt, LV_ALIGN_TOP_RIGHT, -20, 20);
+        // 右上角 A股成交额 (oneapp idxSub 的「额」挪到标题行)
+        lv_obj_t* amt = lv_label_create(card);
+        lv_label_set_text(amt, "");
+        lv_obj_set_style_text_font(amt, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(amt, lv_color_hex(C_DIM()), 0);
+        lv_obj_align(amt, LV_ALIGN_TOP_RIGHT, -16, 20);
 
-            lv_obj_t* price = lv_label_create(card);
-            lv_label_set_text(price, "--");
-            lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
-            lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
-            lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 58);
+        lv_obj_t* price = lv_label_create(card);
+        lv_label_set_text(price, "--");
+        lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
+        lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 58);
 
-            lv_obj_t* chg = lv_label_create(card);
-            lv_label_set_text(chg, "");
-            lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
-            lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
-            lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 108);
+        lv_obj_t* chg = lv_label_create(card);
+        lv_label_set_text(chg, "");
+        lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
+        lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 108);
 
-            _index_cards[i] = card;
-            _index_name[i]  = name;
-            _index_price[i] = price;
-            _index_chg[i]   = chg;
-            _index_amt[i]   = amt;
-        }
-        const int rows = (grp.count + IC_COLS - 1) / IC_COLS;
-        yc += rows * (IC_H + IC_GAP_Y) + 6;
+        _index_cards[i] = card;
+        _index_name[i]  = name;
+        _index_price[i] = price;
+        _index_chg[i]   = chg;
+        _index_amt[i]   = amt;
     }
 }
 
@@ -1020,60 +1009,164 @@ std::string jstr(const PsramJson& o, const char* k)
 }  // namespace
 
 // ── 情绪页 UI (固定一屏不滚动: 总分卡 212 + 四指标卡 190 + 状态行, 604 视口) ──
+// 半圆仪表几何 (oneapp SVG 同规格换算: 三等分色带 绿/黄/红 + 指针 + 中央大分数)
+namespace {
+constexpr int EMO_GC_X     = 255;        // 仪表中心 x (左列中线)
+constexpr int EMO_GC_Y     = 56 + 244;   // 仪表中心 y (色带底缘)
+constexpr int EMO_ARC_W    = 25;         // 色带宽
+constexpr int EMO_ARC_RO   = 164;        // 外半径 (色带中线 151 + 带宽/2)
+constexpr int EMO_NEEDLE_R = 130;        // 指针长 (SVG 72/84 同比略短)
+constexpr int EMO_BR_X0    = 520;        // 右列起 x
+constexpr int EMO_BR_X1    = 1240;       // 右列终 x
+constexpr int EMO_AMBER    = 0xE0A63A;   // 中段黄 (theme 无 warn 档)
+constexpr double EMO_PI    = 3.14159265358979323846;
+}  // namespace
+
 void AppStocks::_buildEmoPage()
 {
     _emo_page = lv_obj_create(_scr);
     lv_obj_set_size(_emo_page, SCREEN_W, SCREEN_H);
-    lv_obj_set_pos(_emo_page, 3 * SCREEN_W, 0);   // 右侧第 4 页待命
+    lv_obj_set_pos(_emo_page, 3 * SCREEN_W, 0);
     lv_obj_set_style_bg_opa(_emo_page, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(_emo_page, 0, 0);
     lv_obj_set_style_pad_all(_emo_page, 0, 0);
     lv_obj_clear_flag(_emo_page, LV_OBJ_FLAG_SCROLLABLE);
 
-    // 总分卡 (情绪分 + 看多措辞 + 阶段 + 涨跌家数三段条 + 元信息行)
-    lv_obj_t* card = lv_obj_create(_emo_page);
-    lv_obj_set_size(card, SCREEN_W - 64, 212);
-    // ⚠️ 页对象是全屏的, 子元素 y 必须加 HEADER_H 偏移, 否则盖住顶栏页签
-    // (2027-01-02 实锤: 卡落 y=8 直接压住 tabs, 情绪页签栏消失)
-    lv_obj_set_pos(card, 32, HEADER_H + 8);
-    lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
-    lv_obj_set_style_radius(card, 18, 0);
-    lv_obj_set_style_border_width(card, 0, 0);
-    lv_obj_set_style_pad_all(card, 0, 0);
-    lv_obj_set_style_shadow_width(card, 0, 0);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    // ── 左列: 半圆仪表 (oneapp .emo-gauge 宽屏版同款) ──
+    // LVGL 角度 0°=三点钟顺时针, 顶半圆 180..360 = 分数 0..100 (每分 1.8°);
+    // 三段等分 (SVG e0/e1/e2): 绿 0-33.3 / 黄 33.3-66.7 / 红 66.7-100
+    constexpr int SEG1 = 240, SEG2 = 300;
+    const uint32_t seg_col[3] = {C_DOWN(), EMO_AMBER, C_UP()};
+    const int seg_bg[3][2] = {{180, SEG1}, {SEG1, SEG2}, {SEG2, 360}};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t* arc = lv_arc_create(_emo_page);
+        lv_obj_set_size(arc, EMO_ARC_RO * 2, EMO_ARC_RO * 2);
+        lv_obj_set_pos(arc, EMO_GC_X - EMO_ARC_RO, EMO_GC_Y - EMO_ARC_RO);
+        // value 顶满 range → 指示弧铺满各自 bg 角段; bg 弧透明防叠色;
+        // 圆帽关掉 (段间接缝平头, oneapp SVG 同款); 去旋钮、不可点 (装饰铁律)
+        lv_arc_set_bg_angles(arc, seg_bg[i][0], seg_bg[i][1]);
+        lv_arc_set_value(arc, 100);
+        lv_obj_set_style_arc_width(arc, EMO_ARC_W, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(arc, lv_color_hex(seg_col[i]), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(arc, LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_set_style_arc_rounded(arc, false, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_rounded(arc, false, LV_PART_MAIN);
+        lv_obj_remove_style(arc, NULL, LV_PART_KNOB);
+        lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(arc, LV_OBJ_FLAG_SCROLLABLE);
+        _emo_gauge_arc[i] = arc;
+    }
 
-    _emo_score_lbl = lv_label_create(card);
+    // 指针 (lv_line 端点随分数重算; 数组是成员 —— lv_line 持有裸指针)
+    _emo_needle = lv_line_create(_emo_page);
+    lv_obj_set_style_line_width(_emo_needle, 3, 0);
+    lv_obj_set_style_line_color(_emo_needle, lv_color_hex(C_TEXT()), 0);
+    lv_obj_set_style_line_rounded(_emo_needle, true, 0);
+    _emo_needle_pts[0] = {EMO_GC_X, EMO_GC_Y};   // 首帧指 0 分 (西)
+    _emo_needle_pts[1] = {EMO_GC_X - EMO_NEEDLE_R, EMO_GC_Y};
+    lv_line_set_points(_emo_needle, _emo_needle_pts, 2);
+    lv_obj_set_pos(_emo_needle, 0, 0);
+
+    // 轴心圆 (SVG circle r=4 同款)
+    _emo_pivot = lv_obj_create(_emo_page);
+    lv_obj_set_size(_emo_pivot, 16, 16);
+    lv_obj_set_pos(_emo_pivot, EMO_GC_X - 8, EMO_GC_Y - 8);
+    lv_obj_set_style_radius(_emo_pivot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(_emo_pivot, lv_color_hex(C_HEADER()), 0);
+    lv_obj_set_style_border_width(_emo_pivot, 2, 0);
+    lv_obj_set_style_border_color(_emo_pivot, lv_color_hex(C_TEXT()), 0);
+    lv_obj_set_style_pad_all(_emo_pivot, 0, 0);
+    lv_obj_clear_flag(_emo_pivot, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(_emo_pivot, LV_OBJ_FLAG_CLICKABLE);
+
+    // 中央大分数 + 「/100」 (SVG bottom:14% 同位; flex 尾对齐让 /100 沉底)
+    lv_obj_t* num_box = lv_obj_create(_emo_page);
+    lv_obj_set_size(num_box, LV_SIZE_CONTENT, 56);
+    lv_obj_align(num_box, LV_ALIGN_TOP_MID, EMO_GC_X - SCREEN_W / 2, EMO_GC_Y - 83);
+    lv_obj_set_style_bg_opa(num_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(num_box, 0, 0);
+    lv_obj_set_style_pad_all(num_box, 0, 0);
+    lv_obj_clear_flag(num_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(num_box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(num_box, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(num_box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_START);
+    _emo_score_lbl = lv_label_create(num_box);
     lv_label_set_text(_emo_score_lbl, "--");
     lv_obj_set_style_text_font(_emo_score_lbl, &lv_font_montserrat_42, 0);
-    lv_obj_set_style_text_color(_emo_score_lbl, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_emo_score_lbl, LV_ALIGN_TOP_LEFT, 56, 34);
+    lv_obj_set_style_text_color(_emo_score_lbl, lv_color_hex(C_TEXT()), 0);
+    {
+        lv_obj_t* sm = lv_label_create(num_box);
+        lv_label_set_text(sm, "/100");
+        lv_obj_set_style_text_font(sm, &lv_font_montserrat_30, 0);
+        lv_obj_set_style_text_color(sm, lv_color_hex(C_DIM()), 0);
+    }
 
-    _emo_verb_lbl = lv_label_create(card);
+    // 端标 冰点 0 / 沸腾 100
+    {
+        lv_obj_t* tl = lv_label_create(_emo_page);
+        lv_label_set_text(tl, "冰点 0");
+        lv_obj_set_style_text_font(tl, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(tl, lv_color_hex(C_DIM()), 0);
+        lv_obj_set_pos(tl, EMO_GC_X - EMO_ARC_RO, EMO_GC_Y + 12);
+        lv_obj_t* tr = lv_label_create(_emo_page);
+        lv_label_set_text(tr, "沸腾 100");
+        lv_obj_set_style_text_font(tr, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(tr, lv_color_hex(C_DIM()), 0);
+        lv_obj_align(tr, LV_ALIGN_TOP_RIGHT, EMO_GC_X + EMO_ARC_RO - SCREEN_W,
+                     EMO_GC_Y + 12);
+    }
+
+    // 档位 (看多) / 阶段胶囊 / 元信息 (oneapp .emo-side 竖排居中同款)
+    _emo_verb_lbl = lv_label_create(_emo_page);
     lv_label_set_text(_emo_verb_lbl, "");
     lv_obj_set_style_text_font(_emo_verb_lbl, zh_font_lg(), 0);
     lv_obj_set_style_text_color(_emo_verb_lbl, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_emo_verb_lbl, LV_ALIGN_TOP_LEFT, 190, 48);
+    lv_obj_align(_emo_verb_lbl, LV_ALIGN_TOP_MID, EMO_GC_X - SCREEN_W / 2,
+                 EMO_GC_Y + 44);
 
-    _emo_phase_lbl = lv_label_create(card);
+    _emo_phase_chip = lv_obj_create(_emo_page);
+    lv_obj_set_size(_emo_phase_chip, 180, 36);
+    lv_obj_align(_emo_phase_chip, LV_ALIGN_TOP_MID, EMO_GC_X - SCREEN_W / 2,
+                 EMO_GC_Y + 88);
+    lv_obj_set_style_radius(_emo_phase_chip, 18, 0);
+    lv_obj_set_style_bg_color(_emo_phase_chip, lv_color_hex(C_HEADER()), 0);
+    lv_obj_set_style_border_width(_emo_phase_chip, 2, 0);
+    lv_obj_set_style_border_color(_emo_phase_chip,
+                                  lv_color_hex(theme::cur().text_soft), 0);
+    lv_obj_set_style_pad_all(_emo_phase_chip, 0, 0);
+    lv_obj_clear_flag(_emo_phase_chip, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(_emo_phase_chip, LV_OBJ_FLAG_CLICKABLE);
+    _emo_phase_lbl = lv_label_create(_emo_phase_chip);
     lv_label_set_text(_emo_phase_lbl, "");
-    lv_obj_set_style_text_font(_emo_phase_lbl, zh_font_lg(), 0);
-    lv_obj_set_style_text_color(_emo_phase_lbl, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_emo_phase_lbl, LV_ALIGN_TOP_RIGHT, -56, 48);
+    lv_obj_set_style_text_font(_emo_phase_lbl, zh_font_sm(), 0);
+    lv_obj_set_style_text_color(_emo_phase_lbl,
+                                lv_color_hex(theme::cur().text_soft), 0);
+    lv_obj_center(_emo_phase_lbl);
 
-    // 涨跌家数三段条 (红/灰/绿; 涨跌家数没取到时整条隐藏)
-    _emo_br_bar = lv_obj_create(card);
-    lv_obj_set_size(_emo_br_bar, SCREEN_W - 64 - 112, 16);   // 1104
-    lv_obj_set_pos(_emo_br_bar, 56, 126);
+    _emo_meta_lbl = lv_label_create(_emo_page);
+    lv_label_set_text(_emo_meta_lbl, "");
+    lv_label_set_long_mode(_emo_meta_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(_emo_meta_lbl, 420);
+    lv_obj_set_style_text_font(_emo_meta_lbl, zh_font_sm(), 0);
+    lv_obj_set_style_text_color(_emo_meta_lbl, lv_color_hex(C_DIM()), 0);
+    lv_obj_set_style_text_align(_emo_meta_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(_emo_meta_lbl, LV_ALIGN_TOP_MID, EMO_GC_X - SCREEN_W / 2,
+                 EMO_GC_Y + 136);
+
+    // ── 右列: 沪深涨跌家数三段条 + 图例 + 四指标行 (oneapp emo-breadth/rows) ──
+    _emo_br_bar = lv_obj_create(_emo_page);
+    lv_obj_set_size(_emo_br_bar, EMO_BR_X1 - EMO_BR_X0, 12);
+    lv_obj_set_pos(_emo_br_bar, EMO_BR_X0, 56 + 114);
     lv_obj_set_style_bg_color(_emo_br_bar, lv_color_hex(theme::cur().card[0]), 0);
-    lv_obj_set_style_radius(_emo_br_bar, 8, 0);
+    lv_obj_set_style_radius(_emo_br_bar, 6, 0);
     lv_obj_set_style_border_width(_emo_br_bar, 0, 0);
     lv_obj_set_style_pad_all(_emo_br_bar, 0, 0);
     lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_CLICKABLE);   // 装饰对象清 CLICKABLE 铁律
+    lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_CLICKABLE);
     auto mk_seg = [&](uint32_t color) {
         lv_obj_t* seg = lv_obj_create(_emo_br_bar);
-        lv_obj_set_size(seg, 0, 16);
+        lv_obj_set_size(seg, 0, 12);
         lv_obj_set_style_bg_color(seg, lv_color_hex(color), 0);
         lv_obj_set_style_radius(seg, 0, 0);
         lv_obj_set_style_border_width(seg, 0, 0);
@@ -1087,66 +1180,68 @@ void AppStocks::_buildEmoPage()
     _emo_br_mid  = mk_seg(C_FLAT());
     _emo_br_down = mk_seg(C_DOWN());
 
-    _emo_br_txt = lv_label_create(card);
-    lv_label_set_text(_emo_br_txt, "");
-    lv_obj_set_style_text_font(_emo_br_txt, zh_font_sm(), 0);
-    lv_obj_set_style_text_color(_emo_br_txt, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_emo_br_txt, LV_ALIGN_TOP_LEFT, 56, 150);
+    auto mk_leg = [&](uint32_t col) {
+        lv_obj_t* l = lv_label_create(_emo_page);
+        lv_label_set_text(l, "");
+        lv_obj_set_style_text_font(l, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
+        return l;
+    };
+    _emo_leg_up = mk_leg(C_UP());
+    lv_obj_set_pos(_emo_leg_up, EMO_BR_X0, 56 + 134);
+    _emo_leg_mid = mk_leg(C_DIM());
+    lv_obj_align(_emo_leg_mid, LV_ALIGN_TOP_MID,
+                 (EMO_BR_X0 + EMO_BR_X1) / 2 - SCREEN_W / 2, 56 + 134);
+    _emo_leg_down = mk_leg(C_DOWN());
+    lv_obj_align(_emo_leg_down, LV_ALIGN_TOP_RIGHT, EMO_BR_X1 - SCREEN_W, 56 + 134);
 
-    _emo_meta_lbl = lv_label_create(card);
-    lv_label_set_text(_emo_meta_lbl, "");
-    lv_obj_set_style_text_font(_emo_meta_lbl, zh_font_sm(), 0);
-    lv_obj_set_style_text_color(_emo_meta_lbl, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_emo_meta_lbl, LV_ALIGN_TOP_LEFT, 56, 178);
-
-    // 四指标卡 (oneapp emo-rows 同口径同序: 涨停跌停/昨日涨停溢价/晋级率/炸板率)
+    // 四指标行: 标题左 / 细轨中 / 值右 (oneapp emo-row 三列同款)
     static const char* kRowTitles[4] = {"涨停 / 跌停", "昨日涨停溢价", "晋级率", "炸板率"};
-    constexpr int MGAP = 20;
-    const int MW = (SCREEN_W - 64 - 3 * MGAP) / 4;   // 289
     for (int i = 0; i < 4; i++) {
-        lv_obj_t* mc = lv_obj_create(_emo_page);
-        lv_obj_set_size(mc, MW, 190);
-        lv_obj_set_pos(mc, 32 + i * (MW + MGAP), HEADER_H + 236);
-        lv_obj_set_style_bg_color(mc, lv_color_hex(C_HEADER()), 0);
-        lv_obj_set_style_radius(mc, 18, 0);
-        lv_obj_set_style_border_width(mc, 0, 0);
-        lv_obj_set_style_pad_all(mc, 0, 0);
-        lv_obj_set_style_shadow_width(mc, 0, 0);
-        lv_obj_clear_flag(mc, LV_OBJ_FLAG_SCROLLABLE);
-
-        lv_obj_t* title = lv_label_create(mc);
+        const int ry = 56 + 204 + i * 72;
+        lv_obj_t* title = lv_label_create(_emo_page);
         lv_label_set_text(title, kRowTitles[i]);
         lv_obj_set_style_text_font(title, zh_font_sm(), 0);
         lv_obj_set_style_text_color(title, lv_color_hex(C_DIM()), 0);
-        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
+        lv_obj_set_pos(title, EMO_BR_X0, ry + 12);
+        _emo_row_title[i] = title;
 
-        lv_obj_t* val = lv_label_create(mc);
-        lv_label_set_text(val, "--");
-        lv_obj_set_style_text_font(val, &lv_font_montserrat_38, 0);
-        lv_obj_set_style_text_color(val, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(val, LV_ALIGN_TOP_MID, 0, 60);
-
-        lv_obj_t* bar = lv_bar_create(mc);
+        lv_obj_t* bar = lv_bar_create(_emo_page);
         lv_bar_set_range(bar, 0, 100);
         lv_bar_set_value(bar, 0, LV_ANIM_OFF);
-        lv_obj_set_size(bar, MW - 48, 10);
-        lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -26);
+        lv_obj_set_size(bar, 340, 10);
+        lv_obj_set_pos(bar, EMO_BR_X0 + 210, ry + 14);
         lv_obj_set_style_bg_color(bar, lv_color_hex(theme::cur().card[0]), LV_PART_MAIN);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_radius(bar, 5, LV_PART_MAIN);
         lv_obj_set_style_border_width(bar, 0, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(bar, lv_color_hex(theme::cur().accent), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(theme::cur().accent),
+                                  LV_PART_INDICATOR);
         lv_obj_set_style_radius(bar, 5, LV_PART_INDICATOR);
-
-        _emo_row_val[i] = val;
         _emo_row_bar[i] = bar;
+
+        lv_obj_t* val = lv_label_create(_emo_page);
+        lv_label_set_text(val, "--");
+        lv_obj_set_style_text_font(val, &lv_font_montserrat_30, 0);
+        lv_obj_set_style_text_color(val, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(val, LV_ALIGN_TOP_RIGHT, EMO_BR_X1 - SCREEN_W, ry + 6);
+        _emo_row_val[i] = val;
     }
 
+    // 口径注 (oneapp emo-note 同款, 收底) + 状态/池缺提示 (行区下方)
+    {
+        lv_obj_t* note = lv_label_create(_emo_page);
+        lv_label_set_text(note,
+                          "口径：热度 35% + 赚钱效应 40% + 结构 25% − 跌停压力；0—100");
+        lv_obj_set_style_text_font(note, zh_font_sm(), 0);
+        lv_obj_set_style_text_color(note, lv_color_hex(C_DIM()), 0);
+        lv_obj_set_pos(note, 40, 56 + 560);
+    }
     _emo_status_lbl = lv_label_create(_emo_page);
-    lv_label_set_text(_emo_status_lbl, "等待数据…");
+    lv_label_set_text(_emo_status_lbl, "");
     lv_obj_set_style_text_font(_emo_status_lbl, zh_font_sm(), 0);
     lv_obj_set_style_text_color(_emo_status_lbl, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_emo_status_lbl, LV_ALIGN_TOP_MID, 0, HEADER_H + 442);
+    lv_obj_set_pos(_emo_status_lbl, EMO_BR_X0, 56 + 468);
 }
 
 void AppStocks::_fetchEmoAsync()
@@ -1336,53 +1431,41 @@ void AppStocks::_applyEmo()
         s = _emo;
     }
     if (!s.ok) {
-        // 还没有快照: 在飞 → 拉取中; 失败过 → 不可用提示
-        if (_emo_status_lbl)
-            lv_label_set_text(_emo_status_lbl,
-                              _emo_in_flight ? "市场情绪拉取中…"
-                                             : "情绪数据暂不可用 · 稍后自动重试");
+        // 还没有快照: 指针/分数保持占位, 阶段胶囊给状态 (oneapp emo-phase 同款)
+        if (_emo_phase_lbl)
+            lv_label_set_text(_emo_phase_lbl,
+                              _emo_in_flight ? "情绪数据加载中…" : "暂不可用 · 稍后重试");
+        if (_emo_status_lbl) lv_label_set_text(_emo_status_lbl, "");
         return;
     }
+    char buf[128];
+    if (_emo_phase_lbl)
+        lv_label_set_text(_emo_phase_lbl,
+                          s.score < 25 ? "冰点" : s.score < 40 ? "退潮"
+                          : s.score < 52 ? "启动/修复"
+                          : s.score < 68 ? (s.broken_rate > 35 ? "强分歧" : "发酵/主升")
+                          : s.score < 82 ? "高潮" : "高潮·警惕分歧");
     if (_emo_status_lbl)
         lv_label_set_text(_emo_status_lbl,
-                          s.partial ? "注: 炸板/跌停/昨日涨停池部分未取到, 按缺失池为空计算" : "");
+                          s.partial ? "注: 炸板/跌停/昨日涨停池部分未取到, 按缺失池为空计算"
+                                    : "");
 
-    // 总分 + 措辞 (oneapp emoLabel 同档, 涨红跌绿)
-    char buf[128];
-    const uint32_t vcol = s.score >= 60 ? C_UP() : s.score >= 40 ? C_FLAT() : C_DOWN();
+    // 指针端点: LVGL 角 = 180 + 1.8·score (顺时针), 屏幕 y 向下 sin 直接用
+    const double deg = 180.0 + s.score * 1.8;
+    const double rad = deg * EMO_PI / 180.0;
+    _emo_needle_pts[0] = {EMO_GC_X, EMO_GC_Y};
+    _emo_needle_pts[1] = {EMO_GC_X + (int)(EMO_NEEDLE_R * std::cos(rad)),
+                          EMO_GC_Y + (int)(EMO_NEEDLE_R * std::sin(rad))};
+    lv_line_set_points(_emo_needle, _emo_needle_pts, 2);
+
+    // 分数 + 档位 (oneapp emoLabel 同档: ≥60 红 / 40-60 黄 / <40 绿)
+    const uint32_t vcol = s.score >= 60 ? C_UP() : s.score >= 40 ? EMO_AMBER : C_DOWN();
     snprintf(buf, sizeof buf, "%.0f", (double)s.score);
     lv_label_set_text(_emo_score_lbl, buf);
-    lv_obj_set_style_text_color(_emo_score_lbl, lv_color_hex(vcol), 0);
     lv_label_set_text(_emo_verb_lbl,
                       s.score >= 80 ? "强烈看多" : s.score >= 60 ? "看多"
                       : s.score >= 40 ? "观望" : s.score >= 20 ? "谨慎" : "看空");
     lv_obj_set_style_text_color(_emo_verb_lbl, lv_color_hex(vcol), 0);
-    lv_label_set_text(_emo_phase_lbl,
-                      s.score < 25 ? "冰点" : s.score < 40 ? "退潮"
-                      : s.score < 52 ? "启动/修复"
-                      : s.score < 68 ? (s.broken_rate > 35 ? "强分歧" : "发酵/主升")
-                      : s.score < 82 ? "高潮" : "高潮·警惕分歧");
-    lv_obj_set_style_text_color(_emo_phase_lbl, lv_color_hex(vcol), 0);
-
-    // 涨跌家数三段条 (flat=-1 = 没取到 → 整条隐藏)
-    if (s.flat >= 0 && _emo_br_bar) {
-        lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(_emo_br_txt, LV_OBJ_FLAG_HIDDEN);
-        constexpr int BR_W = SCREEN_W - 64 - 112;   // 1104
-        const int tot = std::max(1, s.up + s.flat + s.down);
-        const int w_up = BR_W * s.up / tot;
-        const int w_mid = BR_W * s.flat / tot;
-        lv_obj_set_width(_emo_br_up, w_up);
-        lv_obj_set_width(_emo_br_mid, w_mid);
-        lv_obj_set_width(_emo_br_down, BR_W - w_up - w_mid);   // 余宽吃齐防缝
-        lv_obj_set_x(_emo_br_mid, w_up);
-        lv_obj_set_x(_emo_br_down, w_up + w_mid);
-        snprintf(buf, sizeof buf, "上涨 %d · 平 %d · 下跌 %d", s.up, s.flat, s.down);
-        lv_label_set_text(_emo_br_txt, buf);
-    } else {
-        lv_obj_add_flag(_emo_br_bar, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(_emo_br_txt, LV_OBJ_FLAG_HIDDEN);
-    }
 
     // 元信息: 最高连板 · 首板 · 数据日 (非当日才标) · 更新时间
     {
@@ -1411,11 +1494,42 @@ void AppStocks::_applyEmo()
         lv_label_set_text(_emo_meta_lbl, meta.c_str());
     }
 
-    // 四指标行 (oneapp emo-rows 同口径: 进度条 + 值着色)
+    // 涨跌家数三段 + 图例 (flat=-1 = 没取到 → 整条隐藏)
+    if (s.flat >= 0 && _emo_br_bar) {
+        lv_obj_clear_flag(_emo_br_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(_emo_leg_up, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(_emo_leg_mid, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(_emo_leg_down, LV_OBJ_FLAG_HIDDEN);
+        constexpr int BR_W = EMO_BR_X1 - EMO_BR_X0;
+        const int tot = std::max(1, s.up + s.flat + s.down);
+        const int w_up = BR_W * s.up / tot;
+        const int w_mid = BR_W * s.flat / tot;
+        lv_obj_set_width(_emo_br_up, w_up);
+        lv_obj_set_width(_emo_br_mid, w_mid);
+        lv_obj_set_width(_emo_br_down, BR_W - w_up - w_mid);   // 余宽吃齐防缝
+        lv_obj_set_x(_emo_br_mid, w_up);
+        lv_obj_set_x(_emo_br_down, w_up + w_mid);
+        snprintf(buf, sizeof buf, "上涨 %d", s.up);
+        lv_label_set_text(_emo_leg_up, buf);
+        snprintf(buf, sizeof buf, "平盘 %d", s.flat);
+        lv_label_set_text(_emo_leg_mid, buf);
+        snprintf(buf, sizeof buf, "下跌 %d", s.down);
+        lv_label_set_text(_emo_leg_down, buf);
+    } else {
+        lv_obj_add_flag(_emo_br_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_emo_leg_up, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_emo_leg_mid, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_emo_leg_down, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // 四指标行 (oneapp emo-rows 同口径: 行1 涨停优势红/绿, 行2 溢价符号色,
+    // 行3 晋级率黄, 行4 炸板率绿)
     if (!_emo_row_val[0]) return;
     // 0) 涨停/跌停
     snprintf(buf, sizeof buf, "%d / %d", s.lu, s.limit_down);
     lv_label_set_text(_emo_row_val[0], buf);
+    lv_obj_set_style_text_color(_emo_row_val[0],
+                                lv_color_hex(s.lu >= s.limit_down ? C_UP() : C_DOWN()), 0);
     lv_bar_set_value(_emo_row_bar[0],
                      (s.lu + s.limit_down) > 0 ? s.lu * 100 / (s.lu + s.limit_down) : 50,
                      LV_ANIM_OFF);
@@ -1436,13 +1550,13 @@ void AppStocks::_applyEmo()
     lv_obj_set_style_bg_color(_emo_row_bar[1],
                               lv_color_hex(s.yesterday_premium >= 0 ? C_UP() : C_DOWN()),
                               LV_PART_INDICATOR);
-    // 2) 晋级率
+    // 2) 晋级率 (黄)
     snprintf(buf, sizeof buf, "%.1f%%", (double)s.promotion_rate);
     lv_label_set_text(_emo_row_val[2], buf);
-    lv_obj_set_style_text_color(_emo_row_val[2], lv_color_hex(theme::cur().accent), 0);
+    lv_obj_set_style_text_color(_emo_row_val[2], lv_color_hex(EMO_AMBER), 0);
     lv_bar_set_value(_emo_row_bar[2],
                      (int)std::min(100.f, std::max(0.f, s.promotion_rate)), LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(_emo_row_bar[2], lv_color_hex(theme::cur().accent),
+    lv_obj_set_style_bg_color(_emo_row_bar[2], lv_color_hex(EMO_AMBER),
                               LV_PART_INDICATOR);
     // 3) 炸板率 (越低越好 → 绿)
     snprintf(buf, sizeof buf, "%.1f%%", (double)s.broken_rate);
@@ -1453,7 +1567,8 @@ void AppStocks::_applyEmo()
     lv_obj_set_style_bg_color(_emo_row_bar[3], lv_color_hex(C_DOWN()), LV_PART_INDICATOR);
 }
 
-// ── 榜单三页 (涨幅/跌幅/成交额): 20 卡 3 列 7 行滚动, 点卡开走势图 ──────────
+// ── 榜单三页 (涨幅/跌幅/成交额): 2027-01-02 用户指定改自选股同款 3 行 4 列
+//    网格 (20 卡 5 行滚动), 点卡开走势图 ──────────────────────────────────
 void AppStocks::_buildRankPage(int k)
 {
     static const char* kRankNames[RANK_PAGE_N] = {"涨幅榜", "跌幅榜", "成交额榜"};
@@ -1475,19 +1590,20 @@ void AppStocks::_buildRankPage(int k)
     lv_obj_set_scrollbar_mode(_rank_scroll[k], LV_SCROLLBAR_MODE_OFF);
     lv_obj_clear_flag(_rank_scroll[k], LV_OBJ_FLAG_SCROLL_ELASTIC);
 
-    // 副标题行 (榜名 · 全 A · 前 N · 更新; 随内容滚动, 指数页分组标题同款)
+    // 副标题行 (榜名 · 全 A · 前 N · 更新; 随内容滚动; 卡片从 y40 起,
+    // 一屏仍 3 整行, 第 4 行完整藏在视口外)
     _rank_sub[k] = lv_label_create(_rank_scroll[k]);
     lv_label_set_text(_rank_sub[k], kRankNames[k]);
     lv_obj_set_style_text_font(_rank_sub[k], zh_font_sm(), 0);
     lv_obj_set_style_text_color(_rank_sub[k], lv_color_hex(C_DIM()), 0);
-    lv_obj_set_pos(_rank_sub[k], IC_X0 + 4, 8);
+    lv_obj_set_pos(_rank_sub[k], GRID_X0 + 4, 8);
 
     for (int i = 0; i < RANK_CNT; i++) {
-        const int col = i % IC_COLS, row = i / IC_COLS;
+        const int col = i % GRID_COLS, row = i / GRID_COLS;
         lv_obj_t* card = lv_obj_create(_rank_scroll[k]);
-        lv_obj_set_size(card, IC_W, IC_H);
-        lv_obj_set_pos(card, IC_X0 + col * (IC_W + IC_GAP_X),
-                       44 + row * (IC_H + IC_GAP_Y));
+        lv_obj_set_size(card, CARD_W, CARD_H);
+        lv_obj_set_pos(card, GRID_X0 + col * (CARD_W + GRID_GAP),
+                       40 + row * (CARD_H + GRID_GAP));
         lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
         lv_obj_set_style_radius(card, 18, 0);
         lv_obj_set_style_border_width(card, 0, 0);
@@ -1518,24 +1634,24 @@ void AppStocks::_buildRankPage(int k)
         lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
         lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 14);
 
-        // 右上角成交额 (oneapp rankRender 的「额」挪到标题行, 指数卡同款)
+        // 成交额收底行右缘 (294 窄卡标题行放不下 名+额, 2027-01-02 改版)
         lv_obj_t* amt = lv_label_create(card);
         lv_label_set_text(amt, "");
         lv_obj_set_style_text_font(amt, zh_font_sm(), 0);
         lv_obj_set_style_text_color(amt, lv_color_hex(C_DIM()), 0);
-        lv_obj_align(amt, LV_ALIGN_TOP_RIGHT, -20, 20);
+        lv_obj_align(amt, LV_ALIGN_BOTTOM_RIGHT, -16, -10);
 
         lv_obj_t* price = lv_label_create(card);
         lv_label_set_text(price, "--");
         lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
         lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 58);
+        lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 52);
 
         lv_obj_t* chg = lv_label_create(card);
         lv_label_set_text(chg, "");
         lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
         lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
-        lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 108);
+        lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 100);
 
         _rank_cards[k][i] = card;
         _rank_name[k][i]  = name;
@@ -1805,9 +1921,9 @@ void AppStocks::_fetchIpoAsync()
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  大宗商品 · 加密货币页: 23 项 5 分组 (贵金属/基本金属/能源/农产品/加密货币,
-//  oneapp CMD_GROUPS 同款), 腾讯 hf_ 外盘一次拉全 + gate.io 直连币价;
-//  涨跌渐变上色与指数卡同款; 无二级页 (纯行情卡)
+//  大宗商品 · 加密货币页: 23 项 (贵金属/基本金属/能源/农产品/加密货币 顺序保留),
+//  2027-01-02 用户指定改自选股同款 3 行 4 列网格 (去分组标题); 腾讯 hf_ 外盘
+//  一次拉全 + gate.io 直连币价; 涨跌渐变上色与指数卡同款; 无二级页 (纯行情卡)
 // ════════════════════════════════════════════════════════════════════════════
 void AppStocks::_buildCommodPage()
 {
@@ -1819,9 +1935,9 @@ void AppStocks::_buildCommodPage()
     lv_obj_set_style_pad_all(_commod_page, 0, 0);
     lv_obj_clear_flag(_commod_page, LV_OBJ_FLAG_SCROLLABLE);
 
-    // 23 卡 5 分组超一屏 → 纵向滚动容器承载 (切页/退出走全局 indev 手势, 互不冲突;
+    // 23 卡超一屏 → 纵向滚动容器承载 (切页/退出走全局 indev 手势, 互不冲突;
     // 清 SCROLL_ELASTIC 防底缘上拨被误判为滚动 — gallery/idea 同款铁律;
-    // 底部让出跑马灯条)
+    // 底部让出跑马灯条; 首行 y28 与自选页同基线)
     _commod_scroll = lv_obj_create(_commod_page);
     lv_obj_set_size(_commod_scroll, SCREEN_W, SCREEN_H - HEADER_H - TICKER_H);
     lv_obj_set_pos(_commod_scroll, 0, HEADER_H);
@@ -1832,63 +1948,51 @@ void AppStocks::_buildCommodPage()
     lv_obj_set_scrollbar_mode(_commod_scroll, LV_SCROLLBAR_MODE_OFF);
     lv_obj_clear_flag(_commod_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
 
-    int yc = 8;   // 分组标题/卡片行的 y 游标 (指数页同款布局)
-    for (const auto& grp : kCommodGroups) {
-        lv_obj_t* sec = lv_label_create(_commod_scroll);
-        lv_label_set_text(sec, grp.name);
-        lv_obj_set_style_text_font(sec, zh_font_lg(), 0);
-        lv_obj_set_style_text_color(sec, lv_color_hex(theme::cur().accent), 0);
-        lv_obj_set_pos(sec, IC_X0 + 4, yc);
-        yc += SEC_H;
-        for (int j = 0; j < grp.count; j++) {
-            const int i = grp.first + j;
-            const int col = j % IC_COLS, row = j / IC_COLS;
-            lv_obj_t* card = lv_obj_create(_commod_scroll);
-            lv_obj_set_size(card, IC_W, IC_H);
-            lv_obj_set_pos(card, IC_X0 + col * (IC_W + IC_GAP_X),
-                           yc + row * (IC_H + IC_GAP_Y));
-            lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
-            lv_obj_set_style_radius(card, 18, 0);
-            lv_obj_set_style_border_width(card, 0, 0);
-            lv_obj_set_style_pad_all(card, 0, 0);
-            lv_obj_set_style_shadow_width(card, 0, 0);
-            lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_clear_flag(card, LV_OBJ_FLAG_CLICKABLE);   // 无二级页 (纯行情卡)
+    for (int i = 0; i < CMD_N; i++) {
+        const int col = i % GRID_COLS, row = i / GRID_COLS;
+        lv_obj_t* card = lv_obj_create(_commod_scroll);
+        lv_obj_set_size(card, CARD_W, CARD_H);
+        lv_obj_set_pos(card, GRID_X0 + col * (CARD_W + GRID_GAP),
+                       28 + row * (CARD_H + GRID_GAP));
+        lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
+        lv_obj_set_style_radius(card, 18, 0);
+        lv_obj_set_style_border_width(card, 0, 0);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_set_style_shadow_width(card, 0, 0);
+        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(card, LV_OBJ_FLAG_CLICKABLE);   // 无二级页 (纯行情卡)
 
-            // 名称 (左上) + 单位 (右上小字)
-            lv_obj_t* name = lv_label_create(card);
-            lv_label_set_text(name, kCommods[i].name);
-            lv_obj_set_style_text_font(name, zh_font_lg(), 0);
-            lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
-            lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 14);
+        // 名称 (左上) + 单位 (右上小字)
+        lv_obj_t* name = lv_label_create(card);
+        lv_label_set_text(name, kCommods[i].name);
+        lv_obj_set_style_text_font(name, zh_font_lg(), 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(theme::cur().text_soft), 0);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 20, 14);
 
-            lv_obj_t* unit = lv_label_create(card);
-            lv_label_set_text(unit, kCommods[i].unit);
-            lv_obj_set_style_text_font(unit, zh_font_sm(), 0);   // 中文单位 (montserrat 无汉字)
-            lv_obj_set_style_text_color(unit, lv_color_hex(C_DIM()), 0);
-            lv_obj_align(unit, LV_ALIGN_TOP_RIGHT, -20, 20);
+        lv_obj_t* unit = lv_label_create(card);
+        lv_label_set_text(unit, kCommods[i].unit);
+        lv_obj_set_style_text_font(unit, zh_font_sm(), 0);   // 中文单位 (montserrat 无汉字)
+        lv_obj_set_style_text_color(unit, lv_color_hex(C_DIM()), 0);
+        lv_obj_align(unit, LV_ALIGN_TOP_RIGHT, -16, 20);
 
-            lv_obj_t* price = lv_label_create(card);
-            lv_label_set_text(price, "--");
-            lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
-            lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
-            lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 58);
+        lv_obj_t* price = lv_label_create(card);
+        lv_label_set_text(price, "--");
+        lv_obj_set_style_text_font(price, &lv_font_montserrat_38, 0);
+        lv_obj_set_style_text_color(price, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(price, LV_ALIGN_TOP_MID, 0, 58);
 
-            // 「+x.xx  +y.yy%」合并一行 (oneapp fchg 同款)
-            lv_obj_t* chg = lv_label_create(card);
-            lv_label_set_text(chg, "");
-            lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
-            lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
-            lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 108);
+        // 「+x.xx  +y.yy%」合并一行 (oneapp fchg 同款)
+        lv_obj_t* chg = lv_label_create(card);
+        lv_label_set_text(chg, "");
+        lv_obj_set_style_text_font(chg, &lv_font_montserrat_30, 0);
+        lv_obj_set_style_text_color(chg, lv_color_hex(C_TEXT()), 0);
+        lv_obj_align(chg, LV_ALIGN_TOP_MID, 0, 108);
 
-            _commod_cards[i] = card;
-            _commod_name[i]  = name;
-            _commod_unit[i]  = unit;
-            _commod_price[i] = price;
-            _commod_chg[i]   = chg;
-        }
-        const int rows = (grp.count + IC_COLS - 1) / IC_COLS;
-        yc += rows * (IC_H + IC_GAP_Y) + 6;
+        _commod_cards[i] = card;
+        _commod_name[i]  = name;
+        _commod_unit[i]  = unit;
+        _commod_price[i] = price;
+        _commod_chg[i]   = chg;
     }
 }
 
@@ -2095,9 +2199,15 @@ void AppStocks::_destroyUi()
     _stocks_page = _index_page = _commod_page = _commod_scroll = _index_scroll = nullptr;
     // 情绪页/榜单页 handles 随 _scr 删除 (子对象不单独清, apply 入口看页指针)
     _emo_page = _emo_score_lbl = _emo_verb_lbl = _emo_phase_lbl = nullptr;
+    _emo_needle = _emo_pivot = _emo_phase_chip = _emo_meta_lbl = _emo_status_lbl = nullptr;
+    for (int i = 0; i < 3; i++) _emo_gauge_arc[i] = nullptr;
     _emo_br_bar = _emo_br_up = _emo_br_mid = _emo_br_down = nullptr;
-    _emo_br_txt = _emo_meta_lbl = _emo_status_lbl = nullptr;
-    for (int i = 0; i < 4; i++) { _emo_row_val[i] = nullptr; _emo_row_bar[i] = nullptr; }
+    _emo_leg_up = _emo_leg_mid = _emo_leg_down = nullptr;
+    for (int i = 0; i < 4; i++) {
+        _emo_row_title[i] = nullptr;
+        _emo_row_val[i] = nullptr;
+        _emo_row_bar[i] = nullptr;
+    }
     for (int k = 0; k < RANK_PAGE_N; k++) {
         _rank_page[k] = _rank_sub[k] = _rank_scroll[k] = nullptr;
         for (int i = 0; i < RANK_CNT; i++)

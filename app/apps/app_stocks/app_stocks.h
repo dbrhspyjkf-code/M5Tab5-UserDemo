@@ -129,20 +129,30 @@ private:
     std::atomic<bool> _emo_fail{false};      // 最近一次失败 (盘外也允许重试)
     uint32_t   _last_emo_ms = 0;
     static constexpr int EMO_INTERVAL_MS  = 60 * 1000;  // oneapp emoTick 同款, 仅情绪页可见时拉
-    // 情绪页 UI handles (_buildEmoPage 建一次, _applyEmo 刷新)
+    // 情绪页 UI handles (_buildEmoPage 建一次, _applyEmo 刷新; 2027-01-02 参考
+    // oneapp 宽屏版改版: 左半圆仪表盘(三等分色带+指针+大分数) + 左下档位/阶段/
+    // 元信息, 右列涨跌家数条 + 四指标行, 口径注收底)
     lv_obj_t* _emo_page        {nullptr};
-    lv_obj_t* _emo_score_lbl   {nullptr};   // 大数字
-    lv_obj_t* _emo_verb_lbl    {nullptr};   // 强烈看多/看多/观望/谨慎/看空
-    lv_obj_t* _emo_phase_lbl   {nullptr};   // 冰点/退潮/…/高潮·警惕分歧
-    lv_obj_t* _emo_br_bar      {nullptr};   // 涨跌家数三段条 (容器)
-    lv_obj_t* _emo_br_up       {nullptr};   // 红/灰/绿三段
+    lv_obj_t* _emo_gauge_arc[3] {};        // 三段色带 lv_arc (绿/黄/红, 静态)
+    lv_obj_t* _emo_needle      {nullptr};  // 指针 (lv_line, 端点随分数重算)
+    lv_point_precise_t _emo_needle_pts[2] {};   // lv_line 持有裸指针, 必须是成员
+    lv_obj_t* _emo_pivot       {nullptr};  // 轴心圆
+    lv_obj_t* _emo_score_lbl   {nullptr};  // 大分数 (旁缀静态「/100」)
+    lv_obj_t* _emo_verb_lbl    {nullptr};  // 强烈看多/看多/观望/谨慎/看空
+    lv_obj_t* _emo_phase_chip  {nullptr};  // 阶段胶囊 (发酵/主升 等)
+    lv_obj_t* _emo_phase_lbl   {nullptr};  // 胶囊内文字
+    lv_obj_t* _emo_meta_lbl    {nullptr};  // 最高N连板 · 首板M只 · 数据日 · 更新时间
+    lv_obj_t* _emo_status_lbl  {nullptr};  // 拉取中/失败/池缺提示
+    lv_obj_t* _emo_br_bar      {nullptr};  // 涨跌家数三段条 (容器)
+    lv_obj_t* _emo_br_up       {nullptr};  // 红/灰/绿三段
     lv_obj_t* _emo_br_mid      {nullptr};
     lv_obj_t* _emo_br_down     {nullptr};
-    lv_obj_t* _emo_br_txt      {nullptr};   // 「上涨 x · 平 y · 下跌 z」
-    lv_obj_t* _emo_meta_lbl    {nullptr};   // 最高N连板 · 首板M只 · 数据日 · 更新时间
-    lv_obj_t* _emo_status_lbl  {nullptr};   // 拉取中/失败提示
-    lv_obj_t* _emo_row_val[4]  {};          // 四指标值 (涨停跌停/昨日溢价/晋级率/炸板率)
-    lv_obj_t* _emo_row_bar[4]  {};          // 四指标条 (lv_bar)
+    lv_obj_t* _emo_leg_up      {nullptr};  // 「上涨 x」/「平盘 y」/「下跌 z」
+    lv_obj_t* _emo_leg_mid     {nullptr};
+    lv_obj_t* _emo_leg_down    {nullptr};
+    lv_obj_t* _emo_row_title[4] {};        // 四指标行标题 (涨停跌停/昨日溢价/晋级率/炸板率)
+    lv_obj_t* _emo_row_val[4]  {};          // 四指标值
+    lv_obj_t* _emo_row_bar[4]  {};          // 四指标条 (lv_bar 细轨)
     void _buildEmoPage();
     void _fetchEmoAsync();
     void _emoFetchWorker();
@@ -222,7 +232,7 @@ private:
         // 能源 [13..15]
         {"纽约原油",   "美元/桶",       "hf_CL",  2},
         {"布伦特原油", "美元/桶",       "hf_OIL", 2},
-        {"美国天然气", "美元/百万英热", "hf_NG",  2},
+        {"美国天然气", "美元/英热",     "hf_NG",  2},
         // 农产品 [16..20]
         {"美国玉米",   "美分/蒲式耳",   "hf_C",   2},
         {"美国小麦",   "美分/蒲式耳",   "hf_W",   2},
@@ -234,11 +244,6 @@ private:
         {"以太坊",     "USDT",          nullptr,  2},
     };
     static constexpr int CMD_N = 23;   // 21 外盘/农产品 + 比特币 + 以太坊
-    struct CommodGroupDef { const char* name; int first; int count; };
-    static constexpr CommodGroupDef kCommodGroups[5] = {
-        {"贵金属",   0,  6}, {"基本金属", 6,  7}, {"能源", 13, 3},
-        {"农产品", 16,  5}, {"加密货币", 21, 2},
-    };
     struct CommodQuote {
         bool ok = false;
         std::string value;      // 已按 dec 精度格式化的价格串
@@ -261,9 +266,9 @@ private:
     void _commodFetchWorker();
     void _applyCommods();
 
-    // 卡片网格: 自选 4 列, 指数/商品 3 列 (卡更宽). 3 行紧凑卡 (2026-12-15
-    // 用户指定: 高度改小, 放 3 行就 ok), 行数随内容数扩展, 纵向滚动容器承载.
-    // 自选页视口 = 720-56(顶栏)-60(跑马灯) = 604, 首行 y28 + 3×(168+24) = 604
+    // 卡片网格 (2027-01-02 起全 app 统一): 自选/指数/商品/榜单全用 3 行 4 列
+    // (2026-12-15 用户指定 3 行紧凑卡; 2027-01-02 指定指数/商品/榜单对齐自选).
+    // 视口 = 720-56(顶栏)-60(跑马灯) = 604, 首行 y28 + 3×(168+24) = 604
     // → 一屏恰好 3 整行, 第 4 行完整藏在视口外 (不出现截半行, 下拉查看更多).
     static constexpr int GRID_COLS   = 4;
     static constexpr int MAX_CARDS   = 40;
@@ -271,14 +276,6 @@ private:
     static constexpr int CARD_H      = 168;
     static constexpr int GRID_X0     = 28;   // (1280-4*294-3*24)/2
     static constexpr int GRID_GAP    = 24;
-    // 指数/商品页 3 列卡
-    static constexpr int IC_W        = 392;
-    static constexpr int IC_H        = 168;
-    static constexpr int IC_COLS     = 3;
-    static constexpr int IC_X0       = 32;
-    static constexpr int IC_GAP_X    = 20;
-    static constexpr int IC_GAP_Y    = 18;
-    static constexpr int SEC_H       = 44;   // 分组标题行高
 
     // ── Color palette (must match app_home / app_ha) ──────────────────
     // 配色: 实时读全局主题 (utils/theme/theme.h), 函数形式便于调用点零快照
