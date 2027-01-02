@@ -475,11 +475,15 @@ private:
     //    本地 = oneapp 定版; 云端没存过且本地非空 = 首推). 未登录想法云
     //    (NVS notes_token 空) 静默跳过. 与东财妙想同步互相独立.
     static constexpr const char* kNaBase = "https://oneapp.apisz.top";
+    static constexpr int KV_PULL_INTERVAL_MS = 2 * 60 * 1000;   // 前台周期拉 (oneapp 2min 同款)
     std::atomic<bool> _kv_push_in_flight{false};
     std::atomic<bool> _kv_pull_in_flight{false};
     std::atomic<bool> _kv_watch_ready{false};   // 拉到云端列表 → onRunning 采纳
     std::vector<WatchItem> _kv_watch_cloud;     // staged (guarded by _kv_mu)
     bool        _kv_watch_ok {false};           // staged 有效
+    int64_t     _kv_watch_updated {0};          // staged 云端 updated (epoch 秒)
+    int64_t     _kv_seen_updated {0};           // 水位: 云端 updated 没越过它就不采纳 (oneapp kvSeen 同款)
+    uint32_t    _last_kv_pull_ms {0};
     std::string _kv_last_sig;                   // 上次 PUT 内容签名 (回声/重复推拦截)
     std::mutex  _kv_mu;
     std::string _watchJsonOf(const std::vector<WatchItem>& v) const;

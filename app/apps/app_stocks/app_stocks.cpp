@@ -323,6 +323,12 @@ void AppStocks::onRunning()
                 if (ashare_open || (_rank_fail_mask.load() & (1 << k))) _fetchRankAsync(k);
             }
         }
+        // noteserver KV 自选 2min 周期拉 (oneapp kvPullAll 周期同款): 常驻行情页
+        // 也能看到 ZERO/网页 oneapp 侧的新增/删除; 水位守卫在 pull worker
+        if (_last_kv_pull_ms == 0 || mono_ms() - _last_kv_pull_ms >= KV_PULL_INTERVAL_MS) {
+            _last_kv_pull_ms = mono_ms();
+            _kvPullWatchAsync();
+        }
     }
     // 情绪/榜单 worker 完成 → UI 线程消费 (worker 已写好模型, 这里只重绘)
     if (_emo_ready.exchange(false)) {
@@ -4374,19 +4380,25 @@ void AppStocks::_kvWatchWorker(bool pull)
     const std::string tok = GetHAL()->getConfig("notes_token", "");
     if (tok.empty()) return;   // 未登录想法云 → KV 不通 (oneapp naTok() 空同款短路)
 
-    // 云端优先采纳分支 (pull): GET {ok, v:{items}, updated}
+    // 云端优先采纳分支 (pull): GET {ok:1(数字!), k, v:{items}, updated}
     if (pull) {
         auto resp = GetHAL()->httpGet(std::string(kNaBase) + "/v1/kv/watch",
                                       {{"Authorization", "Bearer " + tok}});
         bool found = false;
+        double updated = 0;
         std::vector<WatchItem> cloud;
         if (resp.ok) {
             auto j = PsramJson::parse(resp.body, nullptr, false);
             if (!j.is_discarded() && j.is_object()) {
                 auto oit = j.find("ok");
                 auto vit = j.find("v");
-                if (oit != j.end() && oit->is_boolean() && oit->get<bool>() &&
-                    vit != j.end() && vit->is_object()) {
+                // ⚠️ noteserver 回 "ok":1 是数字不是布尔 —— is_boolean() 恒假,
+                // 首版因此每次打开都走「没存过→首推」把 oneapp 侧改动洗掉
+                // (2027-01-02 真机实锤)
+                const bool okv = oit != j.end() &&
+                                 ((oit->is_boolean() && oit->get<bool>()) ||
+                                  (oit->is_number() && oit->get<double>() != 0.0));
+                if (okv && vit != j.end() && vit->is_object()) {
                     auto iit = vit->find("items");
                     if (iit != vit->end() && iit->is_array()) {
                         for (const auto& x : *iit) {
@@ -4396,22 +4408,29 @@ void AppStocks::_kvWatchWorker(bool pull)
                             if (w.code.size() >= 6) cloud.push_back(std::move(w));
                         }
                         found = true;   // 云端存过 (空列表也算存过 = 不首推)
+                        updated = jnum(j, "updated");
                     }
                 }
             }
-        } else {
+        } else if (resp.status != 404) {
+            // 404 = 云端没存过 (走下面首推); 其余真失败告警返回
             mclog::tagWarn(TAG, "kv watch pull fail status={}", resp.status);
+            return;
         }
         if (found) {
+            // 水位守卫 (oneapp kvPullAll 同款): 云端 updated 没越过上次见过的
+            // 水位 = 本地领先待推/无变化, 拿旧云端覆盖本地会把本地改动洗掉
             {
                 std::lock_guard<std::mutex> lk(_kv_mu);
+                if (_kv_seen_updated > 0 && updated <= _kv_seen_updated) return;
                 _kv_watch_cloud = std::move(cloud);
+                _kv_watch_updated = (int64_t)updated;
                 _kv_watch_ok = true;
             }
             _kv_watch_ready = true;   // onRunning → _applyKvWatch
             return;
         }
-        // 云端没存过: 本地非空即首推 (oneapp kvPullAll 同款), 落到下面 PUT
+        // 云端没存过 (含 404): 本地非空即首推 (oneapp kvPullAll 同款), 落到下面 PUT
     }
 
     // 推本地 (内容签名去重: 没变不推防回声, oneapp kvLastPush 同款)
@@ -4433,17 +4452,31 @@ void AppStocks::_kvWatchWorker(bool pull)
         return;
     }
     mclog::tagInfo(TAG, "kv watch pushed {} items {}B", (int)_watch.size(), body.size());
+    // 推完 GET 一次登记 updated 水位 (oneapp kvPush 同款): 否则下次周期拉会拿
+    // 刚推的内容白走一遍采纳, 且并发写入的判定会错位
+    auto g = GetHAL()->httpGet(std::string(kNaBase) + "/v1/kv/watch",
+                               {{"Authorization", "Bearer " + tok}});
+    if (g.ok) {
+        auto j = PsramJson::parse(g.body, nullptr, false);
+        if (!j.is_discarded() && j.is_object()) {
+            std::lock_guard<std::mutex> lk(_kv_mu);
+            _kv_seen_updated = (int64_t)jnum(j, "updated");
+        }
+    }
 }
 
 void AppStocks::_applyKvWatch()
 {
     std::vector<WatchItem> cloud;
+    int64_t updated = 0;
     {
         std::lock_guard<std::mutex> lk(_kv_mu);
         if (!_kv_watch_ok) return;
         cloud = std::move(_kv_watch_cloud);
+        updated = _kv_watch_updated;
         _kv_watch_ok = false;
     }
+    _kv_seen_updated = updated;   // 登记水位 (周期拉的守卫基线)
     std::string cj = _watchJsonOf(cloud);
     bool changed = false;
     {
