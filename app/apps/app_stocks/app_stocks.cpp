@@ -981,15 +981,18 @@ constexpr const char* kEmoPoolFn[4] = {
 constexpr const char* kEmoPoolSort[4] = {
     "fbt%3Aasc", "fbt%3Aasc", "fund%3Aasc", "zs%3Adesc",
 };
-// 全 A 板过滤 (含风险警示板/北交所; oneapp EMO_XG_FILTER 同口径, URL 编码字面量)
+// 全 A 板过滤 (含风险警示板/北交所; oneapp EMO_XG_FILTER 同口径, URL 编码字面量).
+// ⚠️ 外层括号必须保留: 服务端 ANTLR 文法要求顶层括号表达式, 缺了回
+// {"result":null,"success":false,"message":"NoViableAltException","code":9501}
+// (2027-01-02 真机+Mac 复现)
 constexpr const char* kXgFilter =
-    "MARKET%20in%20(%22%E4%B8%8A%E4%BA%A4%E6%89%80%E4%B8%BB%E6%9D%BF%22,"
+    "(MARKET%20in%20(%22%E4%B8%8A%E4%BA%A4%E6%89%80%E4%B8%BB%E6%9D%BF%22,"
     "%22%E6%B7%B1%E4%BA%A4%E6%89%80%E4%B8%BB%E6%9D%BF%22,"
     "%22%E6%B7%B1%E4%BA%A4%E6%89%80%E5%88%9B%E4%B8%9A%E6%9D%BF%22,"
     "%22%E4%B8%8A%E4%BA%A4%E6%89%80%E7%A7%91%E5%88%9B%E6%9D%BF%22,"
     "%22%E5%8C%97%E4%BA%AC%E8%AF%81%E5%88%B8%E4%BA%A4%E6%98%93%E6%89%80%22,"
     "%22%E4%B8%8A%E4%BA%A4%E6%89%80%E9%A3%8E%E9%99%A9%E8%AD%A6%E7%A4%BA%E6%9D%BF%22,"
-    "%22%E6%B7%B1%E4%BA%A4%E6%89%80%E9%A3%8E%E9%99%A9%E8%AD%A6%E7%A4%BA%E6%9D%BF%22)";
+    "%22%E6%B7%B1%E4%BA%A4%E6%89%80%E9%A3%8E%E9%99%A9%E8%AD%A6%E7%A4%BA%E6%9D%BF%22))";
 constexpr const char* kXgListBase =
     "https://data.eastmoney.com/dataapi/xuangu/list?source=SELECT_SECURITIES"
     "&client=WEB&hyversion=v2";
@@ -1312,6 +1315,7 @@ void AppStocks::_emoFetchWorker()
     s.down = down;
     s.wall_at = (int64_t)std::time(nullptr);
 
+    s.ok = true;   // ⚠️ 落盘前置位 (漏设则 apply 永远判 !ok 显示占位, 2027-01-02 实锤)
     { std::lock_guard<std::mutex> lk(_emo_mu); _emo = s; }
     _emo_fail = false;
     _emo_ready = true;
@@ -1566,7 +1570,8 @@ void AppStocks::_rankFetchWorker(int k)
         "PRE_CLOSE_PRICE,DEAL_AMOUNT&filter=" + kXgFilter;
     auto resp = GetHAL()->httpGet(url, em_headers());
     auto fail = [&](const char* why) {
-        mclog::tagWarn(TAG, "rank {} fetch failed ({}) status={}", k, why, resp.status);
+        mclog::tagWarn(TAG, "rank {} fetch failed ({}) status={} body={:.120}", k, why,
+                       resp.status, resp.body);
         _rank_fail_mask.fetch_or(1 << k);
     };
     if (!resp.ok) { fail("http"); return; }
