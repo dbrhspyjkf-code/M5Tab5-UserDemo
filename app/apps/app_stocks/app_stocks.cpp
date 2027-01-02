@@ -252,6 +252,7 @@ void AppStocks::onOpen()
     // (不弹照片/时钟遮盖, 也不熄屏)
     if (_block) _block(true);
     _loadWatch();                       // 本地自选股 (NVS)
+    _kvPullWatchAsync();                // noteserver KV 拉 (云端优先; 未登录静默跳过)
     _rebuildItemsFromWatch();           // 先出名单, 行情到了再覆盖
     _buildUi();
     _refreshUiFromItems();              // 无行情时卡片也显示股票名 + "--"
@@ -286,6 +287,9 @@ void AppStocks::onRunning()
     if (_ipo_ready.exchange(false)) {
         LvglLockGuard lock;
         _rebuildTicker();               // 新股段到位 → 跑马灯重排 (调用点须持锁)
+    }
+    if (_kv_watch_ready.exchange(false)) {
+        _applyKvWatch();                // noteserver KV 云端列表 → 采纳 (云端优先)
     }
     // 指数 15s 常驻刷新 (oneapp idxTimer 同款; 底部跑马灯在自选页也要活,
     // 不再只在指数页前台拉)
@@ -2218,6 +2222,12 @@ void AppStocks::_destroyUi()
         _emo_row_val[i] = nullptr;
         _emo_row_bar[i] = nullptr;
     }
+    // KV 自选同步 staged 数据清掉 (_kv_last_sig 保留 —— 跨会话防回声)
+    {
+        std::lock_guard<std::mutex> lk(_kv_mu);
+        _kv_watch_cloud.clear();
+        _kv_watch_ok = false;
+    }
     for (int k = 0; k < RANK_PAGE_N; k++) {
         _rank_page[k] = _rank_sub[k] = _rank_scroll[k] = nullptr;
         for (int i = 0; i < RANK_CNT; i++)
@@ -3682,6 +3692,7 @@ void AppStocks::_saveWatch()
     }
     raw += ']';
     GetHAL()->setConfig(kWatchNvsKey, raw);
+    _kvPushWatchAsync();   // 本地变更 → noteserver KV (与 oneapp 四端互通; 签名去重防回声)
 }
 
 void AppStocks::_rebuildItemsFromWatch()
@@ -4298,4 +4309,157 @@ void AppStocks::_deleteWatchItem(const std::string& code)
     _closeDetail();              // 从走势图弹窗里点的删除 → 关弹窗
     _refreshUiFromItems();
     mclog::tagInfo(TAG, "watch removed: {}", code);
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+//  自选股 noteserver KV 同步 (2027-01-02): oneapp 自选存云端 /v1/kv/watch
+//  (ECS oneapp.apisz.top, 想法/日程同账号同 token, NVS notes_token),
+//  Zero/网页 oneapp 与 Tab5 由此互通. 值格式与 oneapp finWatch 完全一致.
+//  推 = _saveWatch 后 (内容签名去重防回声, oneapp kvLastPush 同款);
+//  拉 = onOpen (云端优先覆盖本地 = oneapp kvPullAll 定版; 云端没存过且
+//  本地非空 = 首推). 未登录想法云 → 静默跳过. 与东财妙想同步互相独立.
+// ════════════════════════════════════════════════════════════════════════════
+std::string AppStocks::_watchJsonOf(const std::vector<WatchItem>& v) const
+{
+    // 代码/名字是 ASCII+UTF-8, 名字来自云端/东财仍做最小 JSON 转义
+    std::string out = "{\"items\":[";
+    bool first = true;
+    for (const auto& w : v) {
+        if (!first) out += ',';
+        first = false;
+        out += "{\"code\":\"";
+        for (char c : w.code) {
+            if (c == '"' || c == '\\') out += '\\';
+            out += c;
+        }
+        out += "\",\"name\":\"";
+        for (char c : w.name) {
+            if (c == '"' || c == '\\') out += '\\';
+            out += c;
+        }
+        out += "\"}";
+    }
+    out += "]}";
+    return out;
+}
+
+void AppStocks::_kvPushWatchAsync()
+{
+    bool expected = false;
+    if (!_kv_push_in_flight.compare_exchange_strong(expected, true)) return;
+    auto alive = _alive;
+    if (!GetHAL()->tryRunDetached([this, alive]() {
+        if (*alive) _kvWatchWorker(false);
+        _kv_push_in_flight = false;
+    }, 16 * 1024)) {
+        _kv_push_in_flight = false;
+    }
+}
+
+void AppStocks::_kvPullWatchAsync()
+{
+    bool expected = false;
+    if (!_kv_pull_in_flight.compare_exchange_strong(expected, true)) return;
+    auto alive = _alive;
+    if (!GetHAL()->tryRunDetached([this, alive]() {
+        if (*alive) _kvWatchWorker(true);
+        _kv_pull_in_flight = false;
+    }, 16 * 1024)) {
+        _kv_pull_in_flight = false;
+    }
+}
+
+void AppStocks::_kvWatchWorker(bool pull)
+{
+    const std::string tok = GetHAL()->getConfig("notes_token", "");
+    if (tok.empty()) return;   // 未登录想法云 → KV 不通 (oneapp naTok() 空同款短路)
+
+    // 云端优先采纳分支 (pull): GET {ok, v:{items}, updated}
+    if (pull) {
+        auto resp = GetHAL()->httpGet(std::string(kNaBase) + "/v1/kv/watch",
+                                      {{"Authorization", "Bearer " + tok}});
+        bool found = false;
+        std::vector<WatchItem> cloud;
+        if (resp.ok) {
+            auto j = PsramJson::parse(resp.body, nullptr, false);
+            if (!j.is_discarded() && j.is_object()) {
+                auto oit = j.find("ok");
+                auto vit = j.find("v");
+                if (oit != j.end() && oit->is_boolean() && oit->get<bool>() &&
+                    vit != j.end() && vit->is_object()) {
+                    auto iit = vit->find("items");
+                    if (iit != vit->end() && iit->is_array()) {
+                        for (const auto& x : *iit) {
+                            WatchItem w;
+                            w.code = jstr(x, "code");
+                            w.name = jstr(x, "name");
+                            if (w.code.size() >= 6) cloud.push_back(std::move(w));
+                        }
+                        found = true;   // 云端存过 (空列表也算存过 = 不首推)
+                    }
+                }
+            }
+        } else {
+            mclog::tagWarn(TAG, "kv watch pull fail status={}", resp.status);
+        }
+        if (found) {
+            {
+                std::lock_guard<std::mutex> lk(_kv_mu);
+                _kv_watch_cloud = std::move(cloud);
+                _kv_watch_ok = true;
+            }
+            _kv_watch_ready = true;   // onRunning → _applyKvWatch
+            return;
+        }
+        // 云端没存过: 本地非空即首推 (oneapp kvPullAll 同款), 落到下面 PUT
+    }
+
+    // 推本地 (内容签名去重: 没变不推防回声, oneapp kvLastPush 同款)
+    std::string body;
+    {
+        std::lock_guard<std::mutex> lk(_watch_mu);
+        if (_watch.empty()) return;
+        body = _watchJsonOf(_watch);
+        if (body == _kv_last_sig) return;
+        _kv_last_sig = body;
+    }
+    auto resp = GetHAL()->httpPut(std::string(kNaBase) + "/v1/kv/watch", body,
+                                  {{"Authorization", "Bearer " + tok},
+                                   {"Content-Type", "application/json"}});
+    if (!resp.ok) {
+        mclog::tagWarn(TAG, "kv watch push fail status={} body={:.80}", resp.status, body);
+        std::lock_guard<std::mutex> lk(_watch_mu);
+        _kv_last_sig.clear();   // 失败清签名, 下次变更/重开重推
+        return;
+    }
+    mclog::tagInfo(TAG, "kv watch pushed {} items {}B", (int)_watch.size(), body.size());
+}
+
+void AppStocks::_applyKvWatch()
+{
+    std::vector<WatchItem> cloud;
+    {
+        std::lock_guard<std::mutex> lk(_kv_mu);
+        if (!_kv_watch_ok) return;
+        cloud = std::move(_kv_watch_cloud);
+        _kv_watch_ok = false;
+    }
+    std::string cj = _watchJsonOf(cloud);
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(_watch_mu);
+        if (_watchJsonOf(_watch) == cj) {
+            _kv_last_sig = cj;      // 与云端一致: 登记签名防后续回声推
+        } else {
+            _watch = cloud;         // 云端优先 (oneapp kvApplyLocal 定版)
+            _kv_last_sig = cj;      // 采纳内容 = 云内容, _saveWatch 触发的推会被签名拦下
+            changed = true;
+        }
+    }
+    if (!changed) return;
+    mclog::tagInfo(TAG, "kv watch adopted {} items", (int)cloud.size());
+    _saveWatch();                   // NVS 落盘 (KV push 因签名相同跳过)
+    _rebuildItemsFromWatch();
+    _refreshUiFromItems();
+    _fetchStocksAsync();            // 新股票补行情
 }

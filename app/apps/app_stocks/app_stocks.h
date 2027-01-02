@@ -467,7 +467,26 @@ private:
     void _openIndexChart(int i);                // 指数卡片 → 走势图 (点按)
     // ── 自选股 (本地列表 + 腾讯直连, 2026-11-15 去 OrangePi) ──
     void _loadWatch();                 // NVS → _watch (缺省种入当前 14 只)
-    void _saveWatch();                 // _watch → NVS (JSON)
+    void _saveWatch();                 // _watch → NVS (JSON) + noteserver KV 推送
+    // ── 自选股 noteserver KV 同步 (2027-01-02): oneapp 自选存云端
+    //    /v1/kv/watch (ECS oneapp.apisz.top, 想法/日程同账号同 token), 四端
+    //    互通. 值格式与 oneapp finWatch 完全一致 {items:[{code,name}]};
+    //    本地每次变更后 PUT (内容签名去重防回声); onOpen 拉 (云端优先覆盖
+    //    本地 = oneapp 定版; 云端没存过且本地非空 = 首推). 未登录想法云
+    //    (NVS notes_token 空) 静默跳过. 与东财妙想同步互相独立.
+    static constexpr const char* kNaBase = "https://oneapp.apisz.top";
+    std::atomic<bool> _kv_push_in_flight{false};
+    std::atomic<bool> _kv_pull_in_flight{false};
+    std::atomic<bool> _kv_watch_ready{false};   // 拉到云端列表 → onRunning 采纳
+    std::vector<WatchItem> _kv_watch_cloud;     // staged (guarded by _kv_mu)
+    bool        _kv_watch_ok {false};           // staged 有效
+    std::string _kv_last_sig;                   // 上次 PUT 内容签名 (回声/重复推拦截)
+    std::mutex  _kv_mu;
+    std::string _watchJsonOf(const std::vector<WatchItem>& v) const;
+    void _kvPushWatchAsync();                   // 本地变更后调 (UI 线程)
+    void _kvPullWatchAsync();                   // onOpen 调
+    void _kvWatchWorker(bool pull);             // pull=false = 推本地
+    void _applyKvWatch();                       // onRunning: 云端优先采纳
     void _rebuildItemsFromWatch();     // _watch × _quotes → _items (无 LVGL, worker 可调)
     void _fetchStocksAsync();          // 腾讯 qt 批量拉自选股行情
     void _watchFetchWorker(const std::vector<std::string>& codes);
