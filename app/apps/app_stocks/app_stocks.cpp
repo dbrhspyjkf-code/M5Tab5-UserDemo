@@ -1033,7 +1033,9 @@ void AppStocks::_buildEmoPage()
     // 总分卡 (情绪分 + 看多措辞 + 阶段 + 涨跌家数三段条 + 元信息行)
     lv_obj_t* card = lv_obj_create(_emo_page);
     lv_obj_set_size(card, SCREEN_W - 64, 212);
-    lv_obj_set_pos(card, 32, 8);
+    // ⚠️ 页对象是全屏的, 子元素 y 必须加 HEADER_H 偏移, 否则盖住顶栏页签
+    // (2027-01-02 实锤: 卡落 y=8 直接压住 tabs, 情绪页签栏消失)
+    lv_obj_set_pos(card, 32, HEADER_H + 8);
     lv_obj_set_style_bg_color(card, lv_color_hex(C_HEADER()), 0);
     lv_obj_set_style_radius(card, 18, 0);
     lv_obj_set_style_border_width(card, 0, 0);
@@ -1104,7 +1106,7 @@ void AppStocks::_buildEmoPage()
     for (int i = 0; i < 4; i++) {
         lv_obj_t* mc = lv_obj_create(_emo_page);
         lv_obj_set_size(mc, MW, 190);
-        lv_obj_set_pos(mc, 32 + i * (MW + MGAP), 236);
+        lv_obj_set_pos(mc, 32 + i * (MW + MGAP), HEADER_H + 236);
         lv_obj_set_style_bg_color(mc, lv_color_hex(C_HEADER()), 0);
         lv_obj_set_style_radius(mc, 18, 0);
         lv_obj_set_style_border_width(mc, 0, 0);
@@ -1144,7 +1146,7 @@ void AppStocks::_buildEmoPage()
     lv_label_set_text(_emo_status_lbl, "等待数据…");
     lv_obj_set_style_text_font(_emo_status_lbl, zh_font_sm(), 0);
     lv_obj_set_style_text_color(_emo_status_lbl, lv_color_hex(C_DIM()), 0);
-    lv_obj_align(_emo_status_lbl, LV_ALIGN_TOP_MID, 0, 442);
+    lv_obj_align(_emo_status_lbl, LV_ALIGN_TOP_MID, 0, HEADER_H + 442);
 }
 
 void AppStocks::_fetchEmoAsync()
